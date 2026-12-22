@@ -7,6 +7,7 @@ Kit for coding more securely with Kiro. It includes:
 - **Steering** (`.kiro/steering/`): security rules for the agent, each with its source (OWASP 2025 or CWE).
 - **Hooks** (`.kiro/hooks/`): after the agent writes a file, gitleaks (secrets), static analysis (bandit for Python, Semgrep for JavaScript/TypeScript) and dependency audits (pip-audit for `requirements.txt`, `npm audit` for `package-lock.json`) run and return their findings to the agent.
 - **demo-app/**: a Flask app that is **vulnerable on purpose**, to see how the tools detect flaws.
+- **install.sh**: installs the tools in your home folder and copies the checks into your project (see [Install](#install-recommended)). `scripts/test-install.sh` tests it.
 - **scripts/verify.sh**: one command that checks the kit works.
 - **scripts/check.sh**: one command that checks your own project after manual edits.
 - **scripts/test-student-install.sh**: runs the README's copy commands against temporary projects and checks that the copied checks work.
@@ -15,6 +16,87 @@ Kit for coding more securely with Kiro. It includes:
 > **Warning:** `demo-app` is vulnerable on purpose. Use it only on your machine. It listens only on `127.0.0.1`. Do not publish it.
 
 This is a personal learning project. It is not an official AWS or Kiro product.
+
+## Install (recommended)
+
+```bash
+git clone https://github.com/BrendaMendozaJ/kiro-secure-starter.git
+cd kiro-secure-starter
+bash install.sh /path/to/your/project --with-js --with-git-hook
+```
+
+Run `bash install.sh /path/to/your/project --dry-run` first to see what it would do; it downloads and writes nothing. Read `install.sh` before you run it: it is a plain script, and nothing in this README asks you to pipe a download into a shell.
+
+```
+bash install.sh /path/to/project [--with-js] [--with-git-hook] [--dry-run] [--force]
+```
+
+- **Needs:** Linux (tested on x86_64 only), Python 3.11 or newer with `venv` (on Debian, Ubuntu and Kali: `sudo apt install python3-venv python3-pip`, which you run yourself), `curl`, `tar`, `sha256sum` and internet access. The script never uses `sudo`.
+- **Tools go in your home folder,** with exact versions: bandit 1.9.4 and pip-audit 2.10.1 in `~/.local/share/kss-venv`, gitleaks 8.30.1 in `~/.local/bin`, and with `--with-js` Semgrep 1.190.0 in `~/.local/share/kss-semgrep-venv`. pip runs with `--only-binary=:all:`, so no package runs setup code while it installs. Only these top-level packages are pinned; the packages they depend on are not hash-checked.
+- **gitleaks** is downloaded from the official release. Its SHA-256 for x64 and for arm64 is stored inside `install.sh` (taken from the official `gitleaks_8.30.1_checksums.txt`). If the download does not match, the script stops before it extracts or installs anything.
+- **Node.js and npm are never installed.** With `--with-js` the script checks for them and explains what is missing: without npm, `npm audit` cannot run and a `package-lock.json` is reported as NOT AUDITED, never as clean. Install Node.js yourself if you need it.
+- **Project files:** it copies only `.kiro/hooks`, `.kiro/steering`, `scripts/hooks`, `scripts/rules`, `scripts/check.sh`, `scripts/install-git-hook.sh` and `.semgrepignore`. It does not copy the specs, `demo-app`, `docs`, `tests` or the kit's test scripts.
+- **Conflicts:** if a file in your project exists and differs from the kit's, the script stops before it changes anything (it installs no tool either) and lists the files. `--force` moves each one to `.kss-backup-<date>-<time>/` inside the project, then replaces it. Review that folder and delete it when you do not need it.
+- **Running it twice is safe:** identical files and tools already at the pinned version are left alone. Project paths with spaces work.
+- `--with-git-hook` also runs `scripts/install-git-hook.sh` in the project (see [Optional: git pre-commit hook](#optional-git-pre-commit-hook)). If the folder is not a git repository, or a `pre-commit` hook already exists, the script says so and exits 1 after installing the rest.
+- After it finishes: `cd /path/to/your/project && bash scripts/check.sh`.
+
+`bash scripts/test-install.sh` tests the installer with a temporary `HOME` (it downloads from PyPI and GitHub and takes a few minutes).
+
+## Copy the files by hand (what install.sh copies)
+
+`install.sh` does this copy for you. To do it by hand, copy only the hooks, the steering and the scripts they need. Do not copy the kit's specs. Files with the same name in your project are overwritten.
+
+```bash
+PROJECT=/path/to/your/project
+mkdir -p "$PROJECT/.kiro" "$PROJECT/scripts"
+cp -r .kiro/hooks .kiro/steering "$PROJECT/.kiro/"
+cp -r scripts/hooks scripts/rules scripts/check.sh scripts/install-git-hook.sh "$PROJECT/scripts/"
+cp .semgrepignore "$PROJECT/"
+```
+
+The hooks call `scripts/hooks/*.sh` from the project root, and those scripts use `scripts/hooks/lib.sh`, so the whole `scripts/hooks` folder is needed. `scripts/rules` holds only `javascript.yml`, the rules Semgrep runs; the unsafe examples that test the rules live in the kit's `tests/rules/` and are not copied. Kiro is expected to load the hooks when the session starts. In your project nothing is excluded except `.git`, `.venv`, `venv` and `node_modules`: your own `scripts/` and `tests/` folders are analyzed, and insecure code there is reported. `.semgrepignore` matters for that: without it Semgrep silently skips `test/`, `tests/` and `*.min.js` (its built-in default list); with it, those are scanned.
+
+To check that these exact commands give a working install, run `bash scripts/test-student-install.sh` (or pass `README.es.md`). It extracts the commands from the README, runs them against temporary projects and checks that a clean Python + JavaScript project passes and that insecure JavaScript (in the root, in `scripts/` and in `tests/`) and insecure Python are reported. It needs bandit, Semgrep and gitleaks, and no network.
+
+## Check your project after manual edits
+
+Hooks react to files the agent writes, not to your manual saves. After you edit by hand, run from your project root:
+
+```bash
+bash scripts/check.sh
+```
+
+It runs gitleaks, bandit (if there are Python files), Semgrep (if there are JavaScript/TypeScript files), pip-audit and `npm audit` on the whole project. Exit codes: 0 clean, 1 findings, 2 a tool or network error or something not audited (not a finding). You can pass a folder: `bash scripts/check.sh /path/to/project`.
+
+## Optional: git pre-commit hook
+
+The Kiro hooks only react to files the agent writes. A git pre-commit hook checks what you are about to commit, whoever wrote it. It is optional. Install it from your project root (a git repository):
+
+```bash
+bash scripts/install-git-hook.sh
+```
+
+The installer respects `core.hooksPath` and never overwrites an existing `pre-commit` hook: if one exists it changes nothing and prints the line to add to it. To remove the hook, delete the file the installer names.
+
+What it does on every `git commit`:
+
+- It checks the **staged content** (the index), not your working tree: it writes the index to a temporary folder with `git checkout-index` and runs the checks there. A file you fixed on disk but did not `git add` is still checked as staged. The scripts and `scripts/rules` come from your installed kit, never from staged copies.
+- **Secrets (gitleaks) and static analysis (bandit, Semgrep) block the commit** when they find something. They also block when the tool is missing or fails, and the message gives the install steps, because a check that did not run cannot approve a commit. Bandit and Semgrep run only if the index has Python or JavaScript/TypeScript files.
+- **Dependencies** (pip-audit, `npm audit`) run only when a `requirements.txt`, `package.json` or `package-lock.json` is staged. The hook audits the staged version and the version in `HEAD` and compares them (same file, package and advisory ID). Old vulnerabilities do not block a commit, so you can still commit a change that reduces them.
+  - **Blocks** only if the staged version adds an advisory that `HEAD` does not have. Only the new ones are shown.
+  - **Warns and lets the commit pass** if every advisory was already in `HEAD`: a short summary by severity, and how many this commit fixes if it fixes some. pip-audit gives no severity, so pip entries show "with no severity given".
+  - **Warns, does not block,** when there is no earlier version to compare with (first commit, or a dependency file that is new in this commit): a summary, plus the critical ones. It also only warns if the audit of `HEAD` fails while the staged one works ("comparison not possible"), and if the staged audit cannot run (no network, no lockfile, unpinned requirement).
+  - Secrets and static analysis still block, as above.
+- The checks for secrets and static analysis scan the whole index, not only the changed files, so an old finding in an unchanged file also blocks.
+
+Limits:
+
+- **`git commit --no-verify` skips the hook.** Anyone can use it, and a hook that is not installed in a clone does nothing.
+- **Comments can hide findings:** `# nosec` (bandit), `// nosemgrep` (Semgrep) and `gitleaks:allow` (gitleaks) make the tools ignore a line. A staged `.gitleaks.toml` or `.gitleaksignore` can also allow findings. Review those in code review.
+- Static analysis finds known code shapes, not every flaw, and a clean result is not "secure" (see the limits below).
+
+`bash scripts/test-hooks.sh` tests the hook in temporary git repositories (needs bandit, Semgrep, gitleaks and internet).
 
 ## Requirements (Kali Linux)
 
@@ -25,7 +107,9 @@ This is a personal learning project. It is not an official AWS or Kiro product.
 - Optional, only for JavaScript/TypeScript projects: Node.js and npm (npm 12 or newer recommended) and Semgrep (step 3). A Python-only project needs neither.
 - Kiro (IDE or CLI) to use hooks and steering
 
-## Step-by-step installation
+## Manual installation (without install.sh)
+
+Use this only if you cannot run `install.sh`. These steps do the same by hand, but they do not pin versions: `install.sh` pins bandit 1.9.4, pip-audit 2.10.1, Semgrep 1.190.0 and gitleaks 8.30.1, installs with `pip --only-binary=:all:` and checks the gitleaks SHA-256 against a value stored in the script.
 
 ### 1. Clone the kit
 
@@ -98,66 +182,12 @@ bash scripts/verify.sh
 
 It exits 0 only if: bandit finds B608 in `demo-app`, pip-audit reports at least one vulnerability in `demo-app/requirements.txt`, gitleaks detects a random fake secret created in a temporary folder (and deleted), and gitleaks finds nothing in the repo. If a tool is missing, it prints instructions and exits non-zero. If Semgrep or npm is missing, the JavaScript/TypeScript checks print `[SKIP]` and the final line says they were skipped (exit 0, so a Python-only machine can still verify the Python side). With Semgrep installed it also runs `semgrep --test --config scripts/rules` on `tests/rules` (every rule flags its unsafe example and ignores its safe one), and with npm it runs `npm audit` on a throwaway lockfile with a known-vulnerable package (needs internet).
 
-## Use the kit in your project
-
-Copy only the hooks, the steering and the scripts they need. Do not copy the kit's specs. Files with the same name in your project are overwritten.
-
-```bash
-PROJECT=/path/to/your/project
-mkdir -p "$PROJECT/.kiro" "$PROJECT/scripts"
-cp -r .kiro/hooks .kiro/steering "$PROJECT/.kiro/"
-cp -r scripts/hooks scripts/rules scripts/check.sh scripts/install-git-hook.sh "$PROJECT/scripts/"
-cp .semgrepignore "$PROJECT/"
-```
-
-The hooks call `scripts/hooks/*.sh` from the project root, and those scripts use `scripts/hooks/lib.sh`, so the whole `scripts/hooks` folder is needed. `scripts/rules` holds only `javascript.yml`, the rules Semgrep runs; the unsafe examples that test the rules live in the kit's `tests/rules/` and are not copied. Kiro is expected to load the hooks when the session starts. In your project nothing is excluded except `.git`, `.venv`, `venv` and `node_modules`: your own `scripts/` and `tests/` folders are analyzed, and insecure code there is reported. `.semgrepignore` matters for that: without it Semgrep silently skips `test/`, `tests/` and `*.min.js` (its built-in default list); with it, those are scanned.
-
-To check that these exact commands give a working install, run `bash scripts/test-student-install.sh` (or pass `README.es.md`). It extracts the commands from the README, runs them against temporary projects and checks that a clean Python + JavaScript project passes and that insecure JavaScript (in the root, in `scripts/` and in `tests/`) and insecure Python are reported. It needs bandit, Semgrep and gitleaks, and no network.
-
-## Check your project after manual edits
-
-Hooks react to files the agent writes, not to your manual saves. After you edit by hand, run from your project root:
-
-```bash
-bash scripts/check.sh
-```
-
-It runs gitleaks, bandit (if there are Python files), Semgrep (if there are JavaScript/TypeScript files), pip-audit and `npm audit` on the whole project. Exit codes: 0 clean, 1 findings, 2 a tool or network error or something not audited (not a finding). You can pass a folder: `bash scripts/check.sh /path/to/project`.
-
-## Optional: git pre-commit hook
-
-The Kiro hooks only react to files the agent writes. A git pre-commit hook checks what you are about to commit, whoever wrote it. It is optional. Install it from your project root (a git repository):
-
-```bash
-bash scripts/install-git-hook.sh
-```
-
-The installer respects `core.hooksPath` and never overwrites an existing `pre-commit` hook: if one exists it changes nothing and prints the line to add to it. To remove the hook, delete the file the installer names.
-
-What it does on every `git commit`:
-
-- It checks the **staged content** (the index), not your working tree: it writes the index to a temporary folder with `git checkout-index` and runs the checks there. A file you fixed on disk but did not `git add` is still checked as staged. The scripts and `scripts/rules` come from your installed kit, never from staged copies.
-- **Secrets (gitleaks) and static analysis (bandit, Semgrep) block the commit** when they find something. They also block when the tool is missing or fails, and the message gives the install steps, because a check that did not run cannot approve a commit. Bandit and Semgrep run only if the index has Python or JavaScript/TypeScript files.
-- **Dependencies** (pip-audit, `npm audit`) run only when a `requirements.txt`, `package.json` or `package-lock.json` is staged. The hook audits the staged version and the version in `HEAD` and compares them (same file, package and advisory ID). Old vulnerabilities do not block a commit, so you can still commit a change that reduces them.
-  - **Blocks** only if the staged version adds an advisory that `HEAD` does not have. Only the new ones are shown.
-  - **Warns and lets the commit pass** if every advisory was already in `HEAD`: a short summary by severity, and how many this commit fixes if it fixes some. pip-audit gives no severity, so pip entries show "with no severity given".
-  - **Warns, does not block,** when there is no earlier version to compare with (first commit, or a dependency file that is new in this commit): a summary, plus the critical ones. It also only warns if the audit of `HEAD` fails while the staged one works ("comparison not possible"), and if the staged audit cannot run (no network, no lockfile, unpinned requirement).
-  - Secrets and static analysis still block, as above.
-- The checks for secrets and static analysis scan the whole index, not only the changed files, so an old finding in an unchanged file also blocks.
-
-Limits:
-
-- **`git commit --no-verify` skips the hook.** Anyone can use it, and a hook that is not installed in a clone does nothing.
-- **Comments can hide findings:** `# nosec` (bandit), `// nosemgrep` (Semgrep) and `gitleaks:allow` (gitleaks) make the tools ignore a line. A staged `.gitleaks.toml` or `.gitleaksignore` can also allow findings. Review those in code review.
-- Static analysis finds known code shapes, not every flaw, and a clean result is not "secure" (see the limits below).
-
-`bash scripts/test-hooks.sh` tests the hook in temporary git repositories (needs bandit, Semgrep, gitleaks and internet).
-
 ## Hooks: important limits
 
 - Hooks use the `.kiro/hooks/*.json` format with `"version": "v1"`, trigger `PostToolUse`, matcher `write` and a `command` action.
 - In our tests with Kiro IDE 1.7.61, `PostFileSave` command hooks ran but their output never reached the agent. A `PostToolUse` hook that exits 0 and prints JSON with `decision` `block` and a `reason` did. The kit uses that form. When a check is clean, the secrets and static analysis hooks report "ran: no findings." to the agent. The dependency hook stays silent when clean or when `requirements.txt` is unchanged.
 - The `reason` says whether it is a real finding or a tool error (missing tool, network failure).
+- **How vulnerabilities are counted.** Every script, hook and the pre-commit hook says "N advisories in M packages". An advisory is counted once per package and advisory ID. A package that is vulnerable only through a dependency counts with that dependency's advisories, so M is the number of vulnerable packages that `npm audit` reports. The same lockfile gives the same N and M in `check.sh` and in the pre-commit hook. Because one advisory can sit in several packages, N can be larger than the number of distinct advisories.
 - **Long lists.** The `reason` that reaches the agent is limited to 2500 characters. Each tool starts with a total line (by severity when the tool gives one), then lists findings with the most severe first (npm: critical, high, moderate, low; bandit: HIGH, MEDIUM, LOW; pip-audit gives no severity, so its list is by package name). For `npm audit`, packages that are vulnerable only through a dependency, or that repeat an advisory already listed, are collapsed into one line with a count (it names at most 10), and a repeated advisory is listed once. If the text is still too long, the least severe findings are dropped at a full line and the last line says how many were left out and to run `bash scripts/check.sh`, which prints the full list in the same order. When npm suggests a fix that is an older version than the one installed, the text says "review manually" instead of recommending it.
 - `PostToolUse` runs on every write, so pip-audit runs only when the checksum of a `requirements.txt` changed since the last successful check. Checksums are stored outside the repo, in `${XDG_STATE_HOME:-$HOME/.local/state}/kiro-secure-starter/`. An error does not store a checksum, so the next write retries.
 - **Dependencies: in this kit, pip-audit never installs or builds anything.** `pip-audit -r` can run package code (for example a `setup.py`) while resolving dependencies; its security model says "If you wouldn't pip install it, you should not pip audit it". Because the hook runs automatically, it uses `--disable-pip --no-deps`. Consequences:
@@ -174,7 +204,28 @@ Limits:
 - **Semgrep makes no network request in the kit's scripts** (local rules file, metrics and version check off). It also ran inside a network namespace with no network and gave the same findings.
 - Inside the kit repo, static analysis and the dependency check skip `demo-app` and `tests/rules` (the unsafe rule examples) because their flaws are intentional. Your copied project has no such exclusion, and does not have those folders.
 
+## What this kit does not do
+
+A clean result is not proof that your project is secure. The kit does not:
+
+- find flaws nobody has reported, or logic flaws, broken access control or design mistakes. gitleaks, bandit, Semgrep (7 rules of ours), pip-audit and `npm audit` each look for known shapes or known advisories only;
+- follow data between variables (see the Semgrep rules note above), or check code in languages other than Python and JavaScript/TypeScript;
+- audit transitive Python dependencies, `yarn.lock` or `pnpm-lock.yaml`, or hash-check the packages that pip installs for the tools themselves;
+- stop `git commit --no-verify`, a clone without the hook, a `# nosec` or `// nosemgrep` comment, or a file the agent did not write through a `write` tool call (use `bash scripts/check.sh`);
+- tell you which advisories can actually be exploited in your code. "N advisories in M packages" counts what the registries list, not what is reachable.
+
 ## Verification status
+
+**Final run, 2026-12-22, Kali GNU/Linux Rolling x86_64, Python 3.14.10, Node.js v24.24.0, npm 12.2.3** (details and real output in [docs/test-plan.md](docs/test-plan.md)):
+
+- `bash scripts/verify.sh`: 6 `[OK]`, `ALL CHECKS PASSED.`, exit 0.
+- `bash scripts/test-hooks.sh`: 74 passed, 0 failed. `bash scripts/test-student-install.sh`: 24 passed, 0 failed. `bash scripts/check.sh` on the kit: all clean, exit 0.
+- `bash scripts/test-install.sh` (temporary `HOME`, real downloads): 34 passed, 0 failed. It covers a new project, a second run that changes nothing, a conflict that changes nothing, `--force` with a backup, `--dry-run` that writes nothing, a path with spaces, a wrong checksum (nothing installed), a Python-only project, `--with-js` without Node on `PATH`, and a commit blocked by the installed hook.
+- Wording: a real Next.js lockfile (`next@9.0.0`, `react@16.9.0`, `react-dom@16.9.0`, created today with `npm install --package-lock-only --ignore-scripts`; npm reports 42 vulnerable packages) gives **"142 advisories in 42 packages"** in both `check.sh` and the pre-commit hook. The earlier project that gave "92 known vulnerabilities" and "41 vulnerable packages" was not available, so that exact lockfile was **not** re-tested. A project with exactly 41 vulnerable packages was not reproduced.
+- `demo-app/requirements.txt`: "10 advisories in 2 packages".
+- **Not verified:** arm64 (the arm64 SHA-256 is stored but the arm64 download was never run); distributions other than Kali; the JavaScript/TypeScript checks inside Kiro IDE; a `--with-git-hook` install into a repository that already has a different `pre-commit` hook was only tested through `install-git-hook.sh`'s own refusal (exit 1), not through `install.sh`.
+
+Earlier runs, kept for history:
 
 Run on 2026-12-22 on Kali GNU/Linux Rolling with Python 3.14.10, bandit 1.9.4, pip-audit 2.10.1 and gitleaks 8.30.1:
 

@@ -344,7 +344,7 @@ for d in sorted(deps, key=lambda x: str(x.get("name"))):
         print("ADV\tpip\t%s\t%s\t%s\tunknown\t%s" % (" ".join(str(sys.argv[2]).split()), d["name"], " ".join(str(vid).split()), " ".join(text.split())))
 if vulns:
     # pip-audit gives no severity, so the list is ordered by package name.
-    print("VULN  %s: %d unique vulnerability ID(s) in %d package(s)" % (sys.argv[2], vulns, len(pkgs)))
+    print("VULN  %s: %d advisories in %d packages" % (sys.argv[2], vulns, len(pkgs)))
     print("\n".join(lines))
 sys.exit((1 if vulns else 0) | (4 if skipped else 0))
 PY
@@ -528,9 +528,31 @@ import re
 ORDER = ["critical", "high", "moderate", "low", "info"]
 def rank(s):
     return ORDER.index(s) if s in ORDER else 2
-meta = d["metadata"]["vulnerabilities"]
-counts = ", ".join("%d %s" % (meta[s], s) for s in ORDER if meta.get(s))
-print("Total: %d vulnerable package(s)%s. Listed by severity, critical first; a package that is vulnerable only through a dependency is counted in one line." % (total, " (" + counts + ")" if counts else ""))
+# Advisories: one per package and advisory ID, the same count the pre-commit hook uses. A package that
+# is vulnerable only through a dependency has the advisories of that dependency (followed through "via"),
+# so every vulnerable package that npm counts has at least one advisory.
+vul = d.get("vulnerabilities", {})
+def eff(name, stack=()):
+    out = {}
+    v = vul.get(name)
+    if not isinstance(v, dict) or name in stack:
+        return out
+    for x in v.get("via", []):
+        if isinstance(x, dict):
+            k = str(x.get("url") or x.get("source") or x.get("title"))
+            out[k] = (str(x.get("severity") or v.get("severity") or "unknown").lower(), "%s %s" % (x.get("title"), x.get("url")))
+        elif isinstance(x, str):
+            out.update(eff(x, stack + (name,)))
+    return out
+recs = set()
+for name in vul:
+    for k, (sv, _) in eff(name).items():
+        recs.add((name, k, sv))
+bysev = {}
+for _, _, sv in recs:
+    bysev[sv] = bysev.get(sv, 0) + 1
+counts = ", ".join("%d %s" % (bysev[s], s) for s in ORDER + ["unknown"] if bysev.get(s))
+print("Total: %d advisories in %d packages%s. Listed by severity, critical first; a package that is vulnerable only through a dependency is counted in one line." % (len(recs), len(set(r[0] for r in recs)), " (" + counts + ")" if counts else ""))
 # Installed versions from the lockfile, to spot a suggested fix that is OLDER than what is installed.
 inst = {}
 try:
@@ -585,13 +607,9 @@ for e in sorted(entries, key=lambda e: (e[0], e[1], e[2])):
 # Machine-readable records for pre-commit.sh: one per advisory a package has of its own.
 def clean(s):
     return " ".join(str(s).split())
-for name, v in sorted(d.get("vulnerabilities", {}).items()):
-    for x in v.get("via", []):
-        if isinstance(x, dict):
-            print("ADV\tnpm\t%s\t%s\t%s\t%s\t%s" % (
-                clean(sys.argv[3]), clean(name), clean(x.get("url") or x.get("source") or x.get("title")),
-                clean(x.get("severity") or v.get("severity") or "unknown").lower(),
-                clean("%s %s" % (x.get("title"), x.get("url")))))
+for name in sorted(vul):
+    for k, (sv, text) in sorted(eff(name).items()):
+        print("ADV\tnpm\t%s\t%s\t%s\t%s\t%s" % (clean(sys.argv[3]), clean(name), clean(k), clean(sv), clean(text)))
 sys.exit(1 if total else 0)
 PY
 )"

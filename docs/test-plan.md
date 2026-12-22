@@ -1,5 +1,46 @@
 # Test plan
 
+## Final run: install.sh and wording (2026-12-22)
+
+Kali GNU/Linux Rolling x86_64, Python 3.14.10, Node.js v24.24.0, npm 12.2.3, internet available. No commit, push or `sudo`.
+
+| Command | Result |
+|---|---|
+| `bash scripts/verify.sh` | 6 `[OK]`, `ALL CHECKS PASSED.`, exit 0 |
+| `bash scripts/test-hooks.sh` | `RESULT: 74 passed, 0 failed, 0 skipped`, exit 0 |
+| `bash scripts/test-student-install.sh` | `RESULT: 24 passed, 0 failed`, exit 0 |
+| `bash scripts/test-install.sh` | `RESULT: 34 passed, 0 failed`, exit 0 |
+| `bash scripts/check.sh` | 3 `[OK]`, `Result: all clean.`, exit 0 |
+
+`scripts/test-install.sh` uses a temporary `HOME`, a PATH with no node, npm or semgrep, and real downloads (gitleaks 8.30.1 from GitHub, bandit 1.9.4, pip-audit 2.10.1 and Semgrep 1.190.0 from PyPI with `--only-binary=:all:`):
+
+| Case | Result |
+|---|---|
+| New Python-only project | exit 0; 16 files copied (hooks, steering, rules, `check.sh`, `.semgrepignore`); no specs, demo-app, docs, tests; gitleaks 8.30.1, bandit and pip-audit installed; Semgrep not installed; `check.sh` exit 0 |
+| Second run | exit 0; project and HOME byte-for-byte unchanged; "Already installed", "16 already identical" |
+| Conflict (own `scripts/check.sh`) | exit 1; file listed; project and an empty HOME unchanged |
+| `--force` | exit 0; backup in `.kss-backup-*` holds the original; the file is the kit's; the next run has no conflict |
+| `--dry-run --with-js --with-git-hook` | exit 0; HOME and project still empty |
+| Path `my project (copy)/with  spaces` | files copied; hook step exit 1 because it was not a git repository (reported); after `git init`, exit 0 and the hook is installed |
+| Wrong checksum (all-zero value in a copy of `install.sh`) | exit 2, "SHA-256 mismatch"; nothing installed in HOME, nothing copied |
+| `--with-js` without node on PATH | Semgrep 1.190.0 installed; message "Node.js and/or npm were not found. This script never installs them."; `check.sh` reports `kss-js-eval app.js:1` |
+| Commit with the installed hook | clean commit allowed; commit with a random `ghp_` token (made at run time) blocked, `[BLOCKED]  Secrets (gitleaks)`, exit 1, no commit created |
+
+The x64 SHA-256 in `install.sh` matched the real download (the check passed). The arm64 value was copied from the official checksums file and was **not** run.
+
+**Wording.** `check.sh` and the pre-commit hook now both say "N advisories in M packages" (pip-audit and `npm audit`). Real Next.js lockfile created today in `/tmp` (`next@9.0.0 react@16.9.0 react-dom@16.9.0`, `npm install --package-lock-only --ignore-scripts --legacy-peer-deps`; not committed): `npm audit` metadata `total: 42`, and
+
+```
+check.sh:  Total: 142 advisories in 42 packages (7 critical, 59 high, 46 moderate, 30 low).
+hook:      [WARNING]  Dependencies: 142 advisories in 42 packages in ./package-lock.json (7 critical, 59 high, 46 moderate, 30 low). There is no earlier version of the file in HEAD ...
+```
+
+Other lockfiles tried the same day, `npm audit` total: `next@13.0.0` 2, `next@9.5.0` 83, `next@10.0.0` 46, `next@11.0.0` 22, `next@12.0.0` 21. The project that gave "92 known vulnerabilities" and "41 vulnerable packages" was not on the machine, so it was not re-run and no 41-package project was reproduced. A first version that counted only a package's own advisories gave "35 advisories in 2 packages" for `next@13.0.0`, which hid the packages vulnerable through a dependency; the final version gives each such package the advisories of its dependency, so M equals what npm reports. `demo-app/requirements.txt`: "10 advisories in 2 packages". `scripts/test-hooks.sh` was updated to expect the new wording (48 advisories in 48 packages in its synthetic lockfile).
+
+**Not verified:** arm64; distributions other than Kali; the JavaScript/TypeScript checks inside Kiro IDE (hooks were run by hand); `install.sh --with-git-hook` into a repository whose `pre-commit` hook already exists (only `install-git-hook.sh`'s refusal is tested elsewhere); transitive Python dependencies of the installed tools are not hash-checked.
+
+## Earlier runs
+
 Run on 2026-12-22 on Kali GNU/Linux Rolling with Python 3.14.10, bandit 1.9.4, pip-audit 2.10.1 and gitleaks 8.30.1. PyPI was reachable. No result is invented. Hook scripts were run by hand with `</dev/null`; they were run inside Kiro IDE in the retest described below.
 
 ## Results

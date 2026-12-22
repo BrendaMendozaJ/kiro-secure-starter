@@ -102,6 +102,8 @@ sort_records() { # most severe first, then by package
   awk -F'\t' 'BEGIN { r["critical"]=0; r["high"]=1; r["moderate"]=2; r["medium"]=2; r["low"]=3; r["info"]=4 }
               { printf "%d\t%s\n", ($5 in r) ? r[$5] : 2, $0 }' | sort -s -t $'\t' -k1,1n -k4,4 | cut -f2-
 }
+npk() { cut -f2,3 "$1" | sort -u | awk 'END { print NR }'; }   # packages (per file) in a records file
+label() { printf '%s advisories in %s packages' "$(nlines "$1")" "$(npk "$1")"; }   # the kit's one wording
 fmt_records() { awk -F'\t' '{ printf "- %s (%s): %s [%s]\n", $3, $5, $6, $2 }'; }
 sev_summary() {
   awk -F'\t' '{ c[$5]++ }
@@ -116,7 +118,7 @@ warn_group() { # $1 = records file, $2 = reason text
   local n files crit
   n="$(nlines "$1")"; [ "$n" -gt 0 ] || return 0
   files="$(cut -f2 "$1" | sort -u | tr '\n' ' ')"
-  echo "[WARNING]  Dependencies: $n known vulnerabilities in ${files% }: $(sev_summary < "$1"). $2 The commit is NOT blocked." >&2
+  echo "[WARNING]  Dependencies: $(label "$1") in ${files% } ($(sev_summary < "$1")). $2 The commit is NOT blocked." >&2
   awk -F'\t' '$5 == "critical"' "$1" > "$WORK/crit"
   if [ -s "$WORK/crit" ]; then
     echo "    Critical ones:" >&2
@@ -153,22 +155,23 @@ check_dependencies() {
   done < "$f_aud"
   only_in_first "$WORK/s.cmp" "$WORK/h.cmp" > "$WORK/new.adv"
   only_in_first "$WORK/h.cmp" "$WORK/s.cmp" > "$WORK/fixed.adv"
+  only_in_first "$WORK/s.cmp" "$WORK/new.adv" > "$WORK/old.adv"
   n_new="$(nlines "$WORK/new.adv")"; n_rem="$(nlines "$WORK/s.cmp")"; n_fixed="$(nlines "$WORK/fixed.adv")"
   n_old=$((n_rem - n_new))
   local fixed_txt=""
-  [ "$n_fixed" -gt 0 ] && fixed_txt=" This commit fixes $n_fixed."
+  [ "$n_fixed" -gt 0 ] && fixed_txt=" This commit fixes $(label "$WORK/fixed.adv")."
   if [ "$n_new" -gt 0 ]; then
-    echo "[BLOCKED]  Dependencies: this commit ADDS $n_new advisories that HEAD does not have. Only the new ones are shown:" >&2
+    echo "[BLOCKED]  Dependencies: this commit ADDS $(label "$WORK/new.adv") that HEAD does not have. Only the new ones are shown:" >&2
     sort_records < "$WORK/new.adv" | fmt_records | head -n 30 | sed 's/^/    /' >&2
     [ "$n_new" -gt 30 ] && echo "    ... $((n_new - 30)) more new ones. Run: bash scripts/check.sh for the full list." >&2
-    [ "$n_old" -gt 0 ] && echo "    $n_old other advisories were already in HEAD and are not shown.$fixed_txt" >&2
+    [ "$n_old" -gt 0 ] && echo "    Other advisories were already in HEAD and are not shown: $(label "$WORK/old.adv").$fixed_txt" >&2
     echo "    Upgrade or remove the new packages and run git add again." >&2
     blocked=1
   elif [ "$n_rem" -gt 0 ]; then
-    echo "[WARNING]  Dependencies: $n_rem known vulnerabilities remain ($(sev_summary < "$WORK/s.cmp")). All were already in HEAD, so the commit is NOT blocked.$fixed_txt" >&2
+    echo "[WARNING]  Dependencies: $(label "$WORK/s.cmp") remain ($(sev_summary < "$WORK/s.cmp")). All were already in HEAD, so the commit is NOT blocked.$fixed_txt" >&2
     warned=1
   elif [ "$n_fixed" -gt 0 ]; then
-    echo "[OK]       Dependencies: this commit fixes $n_fixed known vulnerabilities; none remain in the files compared with HEAD."
+    echo "[OK]       Dependencies: this commit fixes $(label "$WORK/fixed.adv"); none remain in the files compared with HEAD."
   fi
   warn_group "$WORK/s.first" "There is no earlier version of the file in HEAD to compare with."
   warn_group "$WORK/s.nocmp" "The comparison with HEAD was not possible (the audit of HEAD failed or HEAD could not be read)."

@@ -239,7 +239,7 @@ print(json.dumps({"auditReportVersion": 2, "vulnerabilities": v, "metadata": {"v
   mkrepo d6; base; mklock "$R" lodash@4.17.15; headcommit
   mklock "$R" lodash@4.17.15 zz-marker@1.0.0; git -C "$R" add package.json package-lock.json
   OUT="$(cd "$R" && PATH="$W/fakebin2:$PATH" KSS_FAKE_AUDIT="$W/fake-audit.json" git commit -q -m x 2>&1)"; RC=$?; show 8
-  [ "$RC" -eq 0 ] && has "comparison with HEAD was not possible" && has "1 known vulnerabilities" && ! has "BLOCKED"; t "HEAD audit fails, staged works: warns that the comparison was not possible" $?
+  [ "$RC" -eq 0 ] && has "comparison with HEAD was not possible" && has "1 advisories in 1 packages" && ! has "BLOCKED"; t "HEAD audit fails, staged works: warns that the comparison was not possible" $?
 
   # pip
   mkrepo p1; base; printf 'flask==3.0.0\n' > "$R/requirements.txt"; headcommit
@@ -271,7 +271,7 @@ sys.exit(0 if s and s == sorted(s) else 1)' "$1"
     cp -r "$KIT/scripts/hooks" "$KIT/scripts/rules" "$KIT/scripts/check.sh" "$P/scripts/"
   }
 
-  echo " -- npm audit: 48 vulnerable packages, the critical ones sort last alphabetically"
+  echo " -- npm audit: 48 advisories in 48 packages, the critical ones sort last alphabetically"
   newproj npm
   printf '{"name":"big","version":"1.0.0","private":true}\n' > "$P/package.json"
   printf '{"name":"big","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"big","version":"1.0.0"},"node_modules/zz-next":{"version":"14.2.0"}}}\n' > "$P/package-lock.json"
@@ -300,7 +300,7 @@ print(json.dumps({"auditReportVersion": 2, "vulnerabilities": v, "metadata": {"v
   [ "$(wc -m < "$W/hook.txt")" -le 2500 ]; t "hook text is at most 2500 characters" $?
   grep -c 'zz-next (critical)\|zz-cross-spawn (critical)\|zz-fast-xml-parser (critical)' "$W/hook.txt" | grep -qx 3; t "all 3 critical packages are in the hook text" $?
   sed -n '/^Total:/{n;p}' "$W/hook.txt" | grep -q '(critical)'; t "totals come first, then a critical package" $?
-  grep -q '^Total: 48 vulnerable package(s) (3 critical, 40 high\|^Total: 48 vulnerable package(s) (3 critical' "$W/hook.txt"; t "totals by severity: 48 packages, 3 critical" $?
+  grep -q '^Total: 48 advisories in 48 packages' "$W/hook.txt"; t "total line uses the kit wording: 48 advisories in 48 packages" $?
   sorted_sev "$W/hook.txt"; t "hook text is sorted by severity" $?
   grep -q 'more finding(s) omitted.*bash scripts/check.sh' "$W/hook.txt"; t "ends with the omitted count and the check.sh hint" $?
   [ "$(tail -n 1 "$W/hook.txt" | cut -c1-3)" = "..." ] && ! tail -n 2 "$W/hook.txt" | head -n 1 | grep -q '\.\.\.$'; t "the text was cut at a full line" $?
@@ -338,7 +338,7 @@ print(json.dumps({"auditReportVersion": 2, "vulnerabilities": v, "metadata": {"v
   newproj pip; cp "$KIT/demo-app/requirements.txt" "$P/"
   (cd "$P" && KSS_STATE_DIR="$W/stP" bash scripts/hooks/dependencies.sh </dev/null) | reason > "$W/hook.txt"
   OUT="$(cat "$W/hook.txt")"; show 5
-  grep -q 'unique vulnerability ID(s) in [0-9]* package(s)' "$W/hook.txt" && [ "$(grep -n 'unique vulnerability' "$W/hook.txt" | cut -d: -f1)" -lt "$(grep -n '^- ' "$W/hook.txt" | head -1 | cut -d: -f1)" ]; t "total line comes before the first vulnerability" $?
+  grep -q '[0-9]* advisories in [0-9]* packages' "$W/hook.txt" && [ "$(grep -n 'advisories in' "$W/hook.txt" | cut -d: -f1)" -lt "$(grep -n '^- ' "$W/hook.txt" | head -1 | cut -d: -f1)" ]; t "total line comes before the first vulnerability" $?
 fi
 
 echo
