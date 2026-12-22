@@ -1,0 +1,17 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Static analysis",
+      "description": "Runs bandit after the agent writes a file and returns findings to the agent.",
+      "trigger": "PostToolUse",
+      "matcher": "write",
+      "action": {
+        "type": "command",
+        "command": "bash scripts/hooks/static-analysis.sh"
+      },
+      "timeout": 60,
+      "enabled": true
+    }
+  ]
+}

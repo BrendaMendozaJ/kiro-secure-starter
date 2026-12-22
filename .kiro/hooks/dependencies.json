@@ -1,0 +1,17 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Dependency audit",
+      "description": "Runs pip-audit after the agent writes a file, only when a requirements.txt checksum changed since the last successful check.",
+      "trigger": "PostToolUse",
+      "matcher": "write",
+      "action": {
+        "type": "command",
+        "command": "bash scripts/hooks/dependencies.sh"
+      },
+      "timeout": 120,
+      "enabled": true
+    }
+  ]
+}
