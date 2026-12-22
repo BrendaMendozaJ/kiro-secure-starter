@@ -10,6 +10,7 @@ Kit for coding more securely with Kiro. It includes:
 - **scripts/verify.sh**: one command that checks the kit works.
 - **scripts/check.sh**: one command that checks your own project after manual edits.
 - **scripts/test-student-install.sh**: runs the README's copy commands against temporary projects and checks that the copied checks work.
+- **scripts/install-git-hook.sh**: optional git pre-commit hook that checks the staged files (see [Optional: git pre-commit hook](#optional-git-pre-commit-hook)). `scripts/test-hooks.sh` tests it.
 
 > **Warning:** `demo-app` is vulnerable on purpose. Use it only on your machine. It listens only on `127.0.0.1`. Do not publish it.
 
@@ -105,7 +106,7 @@ Copy only the hooks, the steering and the scripts they need. Do not copy the kit
 PROJECT=/path/to/your/project
 mkdir -p "$PROJECT/.kiro" "$PROJECT/scripts"
 cp -r .kiro/hooks .kiro/steering "$PROJECT/.kiro/"
-cp -r scripts/hooks scripts/rules scripts/check.sh "$PROJECT/scripts/"
+cp -r scripts/hooks scripts/rules scripts/check.sh scripts/install-git-hook.sh "$PROJECT/scripts/"
 cp .semgrepignore "$PROJECT/"
 ```
 
@@ -123,6 +124,31 @@ bash scripts/check.sh
 
 It runs gitleaks, bandit (if there are Python files), Semgrep (if there are JavaScript/TypeScript files), pip-audit and `npm audit` on the whole project. Exit codes: 0 clean, 1 findings, 2 a tool or network error or something not audited (not a finding). You can pass a folder: `bash scripts/check.sh /path/to/project`.
 
+## Optional: git pre-commit hook
+
+The Kiro hooks only react to files the agent writes. A git pre-commit hook checks what you are about to commit, whoever wrote it. It is optional. Install it from your project root (a git repository):
+
+```bash
+bash scripts/install-git-hook.sh
+```
+
+The installer respects `core.hooksPath` and never overwrites an existing `pre-commit` hook: if one exists it changes nothing and prints the line to add to it. To remove the hook, delete the file the installer names.
+
+What it does on every `git commit`:
+
+- It checks the **staged content** (the index), not your working tree: it writes the index to a temporary folder with `git checkout-index` and runs the checks there. A file you fixed on disk but did not `git add` is still checked as staged. The scripts and `scripts/rules` come from your installed kit, never from staged copies.
+- **Secrets (gitleaks) and static analysis (bandit, Semgrep) block the commit** when they find something. They also block when the tool is missing or fails, and the message gives the install steps, because a check that did not run cannot approve a commit. Bandit and Semgrep run only if the index has Python or JavaScript/TypeScript files.
+- **Dependencies** (pip-audit, `npm audit`) run only when a `requirements.txt`, `package.json` or `package-lock.json` is staged, and then audit all of them in the index. Known vulnerabilities block. A network error, a missing lockfile or an unpinned requirement only prints a warning and the commit goes ahead.
+- The whole index is checked, not only the changed files, so an old finding in an unchanged file also blocks.
+
+Limits:
+
+- **`git commit --no-verify` skips the hook.** Anyone can use it, and a hook that is not installed in a clone does nothing.
+- **Comments can hide findings:** `# nosec` (bandit), `// nosemgrep` (Semgrep) and `gitleaks:allow` (gitleaks) make the tools ignore a line. A staged `.gitleaks.toml` or `.gitleaksignore` can also allow findings. Review those in code review.
+- Static analysis finds known code shapes, not every flaw, and a clean result is not "secure" (see the limits below).
+
+`bash scripts/test-hooks.sh` tests the hook in temporary git repositories (needs bandit, Semgrep, gitleaks and internet).
+
 ## Hooks: important limits
 
 - Hooks use the `.kiro/hooks/*.json` format with `"version": "v1"`, trigger `PostToolUse`, matcher `write` and a `command` action.
@@ -138,8 +164,8 @@ It runs gitleaks, bandit (if there are Python files), Semgrep (if there are Java
 - **Static analysis by language.** bandit runs only if the project has `.py` files. Semgrep runs only if it has `.js .jsx .mjs .cjs .ts .tsx .mts .cts` files. A missing tool is an error (never "clean") only for a language the project uses, so a Python-only project works without Node or Semgrep, and a JavaScript-only project works without bandit and pip-audit. If Semgrep is missing in a project with JS/TS files, the hook says "Semgrep is not installed ... NOT analyzed".
 - **Semgrep rules** (`scripts/rules/javascript.yml`, 7 rules, each with a CWE link): `eval`, `new Function`, dynamic `child_process` commands, SQL built from text, dynamic `innerHTML`/`outerHTML`/`insertAdjacentHTML`, dynamic `document.write`, and disabled TLS verification. They match code shapes and do **not** follow data between variables: `const q = "SELECT ... " + id; db.query(q)` is not detected. A clean result means "none of these shapes", not "secure". Child-process detection follows `require`/`import` of `child_process`; aliased named imports such as `import { execSync as run }` are not detected.
 - **npm: the kit never runs `npm install`, `npm ci`, `npm update` or `npm audit fix`.** Those can run `preinstall`/`postinstall` scripts of packages. The only npm command is `npm audit --package-lock-only --json`, run only when a `package-lock.json` checksum changed since the last audit that ran without a tool error (`check.sh` audits every lockfile). The checksums are stored outside the repo, next to the pip ones (`*.npm.sha256`). A failed audit does not store the checksum, so the next write retries.
-- **`package.json` without `package-lock.json` is "not audited", never clean.** It is reported on every write until a lockfile exists. `yarn.lock` and `pnpm-lock.yaml` are not audited either. A `package.json` in a subfolder is covered by a `package-lock.json` in a parent folder (workspaces).
-- **What `npm audit` can and cannot do.** It finds only vulnerabilities that are already known (advisories in the registry). It does not find unknown flaws or a malicious package nobody has reported. It sends data about the dependencies to the registry: the npm docs say it "submits a description of the dependencies configured in your project to your default registry"; in practice this is the package names and versions in the lockfile (we did not verify the exact fields). The registry is `registry.npmjs.org` unless the project's `.npmrc` or your npm config says otherwise, so private package names reach that registry. Without network the hook reports "NOT AUDITED ... tool error", never clean.
+- **`package.json` without `package-lock.json` is "not audited", never clean.** The hooks report it once, and again only when that `package.json` changes (the checksum is stored next to the others, `*.npm-nolock.sha256`), so it does not repeat on every write. `scripts/check.sh` always reports it. `yarn.lock` and `pnpm-lock.yaml` are not audited either. A `package.json` in a subfolder is covered by a `package-lock.json` in a parent folder (workspaces).
+- **What `npm audit` can and cannot do.** It finds only vulnerabilities that are already known (advisories in the registry). It does not find unknown flaws or a malicious package nobody has reported. It sends data about the dependencies to the registry: the npm docs say it "submits a description of the dependencies configured in your project to your default registry"; in practice this is the package names and versions in the lockfile (we did not verify the exact fields). The registry is `registry.npmjs.org` unless your own npm config (user or global `.npmrc`, environment) says otherwise, so private package names reach that registry. **The project's `.npmrc` is not used:** a project `.npmrc` can set `registry=http://host/${SECRET}/`, and npm would expand the environment variable and send it to that host. The kit therefore copies only `package.json` and `package-lock.json` to a temporary folder and runs the audit there (tested with a local HTTP server: it received no request). Without network the hook reports "NOT AUDITED ... tool error", never clean.
 - **Semgrep makes no network request in the kit's scripts** (local rules file, metrics and version check off). It also ran inside a network namespace with no network and gave the same findings.
 - Inside the kit repo, static analysis and the dependency check skip `demo-app` and `tests/rules` (the unsafe rule examples) because their flaws are intentional. Your copied project has no such exclusion, and does not have those folders.
 

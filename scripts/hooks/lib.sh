@@ -18,7 +18,14 @@ NOT_AUDITED=0   # run_deps: number of files with unpinned/skipped/failed audits
 
 # The kit's own demo-app is vulnerable on purpose, so the kit repo skips it.
 # A student's project has no .kiro/specs/kiro-secure-starter, so nothing is skipped there.
-is_kit_repo() { [ -d "$ROOT/.kiro/specs/kiro-secure-starter" ]; }
+is_kit_repo() {
+  # pre-commit.sh sets KSS_IS_KIT (0 or 1) because it scans a temporary copy of the index.
+  [ -n "${KSS_IS_KIT:-}" ] && { [ "$KSS_IS_KIT" = 1 ]; return; }
+  [ -d "$ROOT/.kiro/specs/kiro-secure-starter" ]
+}
+# Folder with the kit's Semgrep rules. pre-commit.sh points it at the INSTALLED rules,
+# because ROOT is then a temporary copy of the staged files.
+rules_dir() { printf '%s' "${KSS_RULES_DIR:-$ROOT/scripts/rules}"; }
 
 tail_text() { printf '%s' "$1" | tail -n 15 | cut -c1-300; }
 
@@ -58,6 +65,8 @@ $(tail_text "$err")"
   # A file that is NOT ignored, or a project without git, is always reported.
   local in_git=0 rule file line lines="" count=0 ignored=0
   git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 && in_git=1
+  # Staged files (pre-commit.sh) are never skipped: a force-added ignored file is committed.
+  [ "${KSS_STAGED:-0}" = 1 ] && in_git=0
   while IFS=$'\t' read -r rule file line; do
     [ -z "$rule" ] && continue
     if [ "$in_git" -eq 1 ] && git -C "$ROOT" check-ignore -q -- "$file" 2>/dev/null; then
@@ -168,7 +177,7 @@ $(tail_text "$err")" ;;
 # and version checks off, so it makes no network request.
 _static_js() {
   STATUS="error"; DETAIL=""
-  local rules="$ROOT/scripts/rules/javascript.yml"
+  local rules; rules="$(rules_dir)/javascript.yml"
   if ! command -v semgrep >/dev/null 2>&1; then
     DETAIL="Semgrep is not installed, so JavaScript/TypeScript files were NOT analyzed. Follow the README section 'Install Semgrep'. This is a tool error, not a finding."
     return
@@ -369,9 +378,12 @@ $errs"
 #   npm audit --package-lock-only --json
 # and only for a package-lock.json whose checksum changed (hooks) or for every one (check.sh).
 # npm audit sends package names and versions from the lockfile to the registry (default
-# registry.npmjs.org, or the one in the project's .npmrc). It only finds KNOWN issues.
+# registry.npmjs.org, or the one in YOUR npm config; the project's .npmrc is NOT read,
+# because the audit runs on a temporary copy of package-lock.json and package.json).
+# It only finds KNOWN issues.
 # A package.json with no package-lock.json in its folder or a parent folder is NOT AUDITED,
-# never clean. yarn.lock and pnpm-lock.yaml are not audited either.
+# never clean. Hooks report it once and again only when the file changes; check.sh always
+# reports it. yarn.lock and pnpm-lock.yaml are not audited either.
 run_npm_deps() {
   local mode="${1:-changed}"
   STATUS="ok"; DETAIL=""; NOT_AUDITED=0
@@ -381,7 +393,26 @@ run_npm_deps() {
   if [ "${#locks[@]}" -eq 0 ] && [ "${#manifests[@]}" -eq 0 ]; then
     return
   fi
-  # package.json files that no package-lock.json covers (own folder or a parent folder)
+  local base key state nlstate
+  base="${KSS_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/kiro-secure-starter}"
+  key="$(printf '%s' "$ROOT" | sha256sum | cut -c1-16)"
+  state="$base/$key.npm.sha256"
+  nlstate="$base/$key.npm-nolock.sha256"   # checksums of package.json files already reported as having no lockfile
+  declare -A old=() new=() nlold=() nlnew=()
+  local h p hash
+  if [ -f "$state" ]; then
+    while IFS=$'\t' read -r h p; do
+      [ -n "$h" ] && [ -n "$p" ] && old["$p"]="$h"
+    done < "$state"
+  fi
+  if [ -f "$nlstate" ]; then
+    while IFS=$'\t' read -r h p; do
+      [ -n "$h" ] && [ -n "$p" ] && nlold["$p"]="$h"
+    done < "$nlstate"
+  fi
+  # package.json files that no package-lock.json covers (own folder or a parent folder).
+  # Hook mode reports each one once, and again only when its checksum changes.
+  # check.sh (mode all) always reports them.
   local unaudited="" n_unaudited=0 dir covered
   for f in "${manifests[@]}"; do
     dir="$(dirname "$f")"; covered=0
@@ -391,23 +422,17 @@ run_npm_deps() {
       dir="$(dirname "$dir")"
     done
     if [ "$covered" -eq 0 ]; then
+      hash="$(sha256sum "$f" | cut -d' ' -f1)"
+      nlnew["$f"]="$hash"
+      if [ "$mode" != "all" ] && [ "${nlold[$f]:-}" = "$hash" ]; then
+        continue                  # already reported with this content
+      fi
       n_unaudited=$((n_unaudited + 1))
       unaudited="$unaudited
 - $f: NOT AUDITED (no package-lock.json). Only package-lock.json is audited; yarn.lock and pnpm-lock.yaml are not. This is not a clean result."
     fi
   done
-  local base key state
-  base="${KSS_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/kiro-secure-starter}"
-  key="$(printf '%s' "$ROOT" | sha256sum | cut -c1-16)"
-  state="$base/$key.npm.sha256"
-  declare -A old=() new=()
-  if [ -f "$state" ]; then
-    local h p
-    while IFS=$'\t' read -r h p; do
-      [ -n "$h" ] && [ -n "$p" ] && old["$p"]="$h"
-    done < "$state"
-  fi
-  local n_find=0 n_err=0 out="" errs="" tmp hash rc res prc errtxt
+  local n_find=0 n_err=0 out="" errs="" tmp rc res prc errtxt ad
   tmp="$(mktemp -d)" || { STATUS="error"; DETAIL="Could not create a temporary directory."; return; }
   for f in "${locks[@]}"; do
     hash="$(sha256sum "$f" | cut -d' ' -f1)"
@@ -421,9 +446,17 @@ run_npm_deps() {
 $f: NOT AUDITED. npm is not installed. This is a tool error, not a finding."
       continue
     fi
+    # Security: a project .npmrc can set registry=http://host/${SECRET}/ and npm would
+    # expand environment variables and send the request there. So the audit runs in a
+    # fresh temporary folder that holds only a copy of package-lock.json and package.json.
+    # No project .npmrc is read (your user and global npm config still apply).
+    ad="$(mktemp -d "$tmp/audit.XXXXXX")" || { n_err=$((n_err + 1)); errs="$errs
+$f: NOT AUDITED. Could not create a temporary directory."; continue; }
+    cp -- "$f" "$ad/package-lock.json"
+    [ -f "$(dirname "$f")/package.json" ] && cp -- "$(dirname "$f")/package.json" "$ad/package.json"
     # Update notifier and fund messages are switched off through the environment so the
     # command that runs is exactly: npm audit --package-lock-only --json
-    ( cd "$(dirname "$f")" && NPM_CONFIG_UPDATE_NOTIFIER=false NPM_CONFIG_FUND=false \
+    ( cd "$ad" && NPM_CONFIG_UPDATE_NOTIFIER=false NPM_CONFIG_FUND=false \
         timeout 100 npm audit --package-lock-only --json ) >"$tmp/out" 2>"$tmp/err" </dev/null
     rc=$?
     errtxt="$(cat "$tmp/err" 2>/dev/null)"
@@ -477,6 +510,8 @@ $res"
       local f2
       for f2 in "${!new[@]}"; do printf '%s\t%s\n' "${new[$f2]}" "$f2"; done | sort -k2 > "$state.tmp" \
         && mv "$state.tmp" "$state"
+      for f2 in "${!nlnew[@]}"; do printf '%s\t%s\n' "${nlnew[$f2]}" "$f2"; done | sort -k2 > "$nlstate.tmp" \
+        && mv "$nlstate.tmp" "$nlstate"
     }
   fi
   DETAIL=""

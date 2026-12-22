@@ -52,7 +52,7 @@ for readme in "$@"; do
 
   # 1. Copy result: the rules are there, the kit's unsafe examples are not
   newproj copy; t "README commands ran without error" $?
-  [ -f "$P/scripts/rules/javascript.yml" ] && [ -f "$P/scripts/check.sh" ] && [ -f "$P/scripts/hooks/lib.sh" ] && [ -f "$P/.semgrepignore" ]
+  [ -f "$P/scripts/install-git-hook.sh" ] && [ -f "$P/scripts/hooks/pre-commit.sh" ] && [ -f "$P/scripts/rules/javascript.yml" ] && [ -f "$P/scripts/check.sh" ] && [ -f "$P/scripts/hooks/lib.sh" ] && [ -f "$P/.semgrepignore" ]
   t "rules, hooks, check.sh and .semgrepignore were copied" $?
   [ -z "$(find "$P" -name 'javascript.js' -o -name 'javascript.ts' | head -1)" ] && [ ! -e "$P/tests" ]
   t "no unsafe example files were copied" $?

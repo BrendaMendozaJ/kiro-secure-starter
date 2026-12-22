@@ -9,6 +9,7 @@ Kit para programar con Kiro de forma más segura. Incluye:
 - **demo-app/**: una app Flask **vulnerable a propósito**, para ver cómo las herramientas detectan los fallos.
 - **scripts/verify.sh**: un comando que comprueba que el kit funciona.
 - **scripts/check.sh**: un comando que revisa tu propio proyecto después de editar a mano.
+- **scripts/install-git-hook.sh**: hook opcional de git (pre-commit) que revisa los archivos en el área de preparación (ver [Opcional: hook pre-commit de git](#opcional-hook-pre-commit-de-git)). `scripts/test-hooks.sh` lo prueba.
 - **scripts/test-student-install.sh**: ejecuta los comandos de copia del README sobre proyectos temporales y comprueba que las revisiones copiadas funcionan.
 
 > **Aviso:** `demo-app` es vulnerable a propósito. Úsala solo en tu máquina. Escucha solo en `127.0.0.1`. No la publiques.
@@ -105,7 +106,7 @@ Copia solo los hooks, el steering y los scripts que necesitan. No copies las spe
 PROJECT=/ruta/a/tu/proyecto
 mkdir -p "$PROJECT/.kiro" "$PROJECT/scripts"
 cp -r .kiro/hooks .kiro/steering "$PROJECT/.kiro/"
-cp -r scripts/hooks scripts/rules scripts/check.sh "$PROJECT/scripts/"
+cp -r scripts/hooks scripts/rules scripts/check.sh scripts/install-git-hook.sh "$PROJECT/scripts/"
 cp .semgrepignore "$PROJECT/"
 ```
 
@@ -123,6 +124,31 @@ bash scripts/check.sh
 
 Corre gitleaks, bandit (si hay archivos Python), Semgrep (si hay archivos JavaScript/TypeScript), pip-audit y `npm audit` sobre todo el proyecto. Códigos de salida: 0 limpio, 1 hallazgos, 2 error de herramienta o de red, o algo sin auditar (no es un hallazgo). Puedes pasar una carpeta: `bash scripts/check.sh /ruta/a/proyecto`.
 
+## Opcional: hook pre-commit de git
+
+Los hooks de Kiro solo reaccionan a archivos que escribe el agente. Un hook pre-commit de git revisa lo que vas a confirmar, lo haya escrito quien lo haya escrito. Es opcional. Instálalo desde la raíz de tu proyecto (un repositorio git):
+
+```bash
+bash scripts/install-git-hook.sh
+```
+
+El instalador respeta `core.hooksPath` y nunca sobrescribe un hook `pre-commit` que ya exista: si hay uno, no cambia nada e imprime la línea que debes añadirle. Para quitar el hook, borra el archivo que indica el instalador.
+
+Qué hace en cada `git commit`:
+
+- Revisa el **contenido preparado** (el índice), no tu carpeta de trabajo: escribe el índice en una carpeta temporal con `git checkout-index` y ejecuta las revisiones allí. Un archivo que corregiste en disco pero no añadiste con `git add` se revisa tal como está en el índice. Los scripts y `scripts/rules` salen de tu kit instalado, nunca de copias preparadas.
+- **Secretos (gitleaks) y análisis estático (bandit, Semgrep) bloquean el commit** si encuentran algo. También bloquean si la herramienta falta o falla, y el mensaje da los pasos de instalación, porque una revisión que no corrió no puede aprobar un commit. Bandit y Semgrep corren solo si el índice tiene archivos Python o JavaScript/TypeScript.
+- **Dependencias** (pip-audit, `npm audit`) corren solo cuando hay un `requirements.txt`, `package.json` o `package-lock.json` preparado, y entonces auditan todos los del índice. Las vulnerabilidades conocidas bloquean. Un error de red, un lockfile ausente o un requisito sin versión fija solo muestran una advertencia y el commit continúa.
+- Se revisa todo el índice, no solo los archivos cambiados, así que un hallazgo antiguo en un archivo sin cambios también bloquea.
+
+Límites:
+
+- **`git commit --no-verify` omite el hook.** Cualquiera puede usarlo, y un hook que no está instalado en un clon no hace nada.
+- **Los comentarios pueden ocultar hallazgos:** `# nosec` (bandit), `// nosemgrep` (Semgrep) y `gitleaks:allow` (gitleaks) hacen que las herramientas ignoren una línea. Un `.gitleaks.toml` o `.gitleaksignore` preparado también puede permitir hallazgos. Revísalos en la revisión de código.
+- El análisis estático encuentra formas de código conocidas, no todos los fallos, y un resultado limpio no significa "seguro" (ver los límites más abajo).
+
+`bash scripts/test-hooks.sh` prueba el hook en repositorios git temporales (necesita bandit, Semgrep, gitleaks e internet).
+
 ## Hooks: límites importantes
 
 - Los hooks usan el formato `.kiro/hooks/*.json` con `"version": "v1"`, trigger `PostToolUse`, matcher `write` y acción `command`.
@@ -138,8 +164,8 @@ Corre gitleaks, bandit (si hay archivos Python), Semgrep (si hay archivos JavaSc
 - **Análisis estático por lenguaje.** bandit corre solo si el proyecto tiene archivos `.py`. Semgrep corre solo si tiene archivos `.js .jsx .mjs .cjs .ts .tsx .mts .cts`. Una herramienta ausente es un error (nunca "limpio") solo para un lenguaje que el proyecto usa, así que un proyecto solo de Python funciona sin Node ni Semgrep, y uno solo de JavaScript funciona sin bandit ni pip-audit. Si falta Semgrep en un proyecto con archivos JS/TS, el hook dice "Semgrep is not installed ... NOT analyzed".
 - **Reglas de Semgrep** (`scripts/rules/javascript.yml`, 7 reglas, cada una con enlace a su CWE): `eval`, `new Function`, comandos dinámicos de `child_process`, SQL armado con texto, `innerHTML`/`outerHTML`/`insertAdjacentHTML` dinámicos, `document.write` dinámico y verificación TLS desactivada. Reconocen formas de código y **no** siguen datos entre variables: `const q = "SELECT ... " + id; db.query(q)` no se detecta. Un resultado limpio significa "ninguna de estas formas", no "seguro". La detección de procesos hijos sigue `require`/`import` de `child_process`; los imports con alias como `import { execSync as run }` no se detectan.
 - **npm: el kit nunca ejecuta `npm install`, `npm ci`, `npm update` ni `npm audit fix`.** Pueden ejecutar scripts `preinstall`/`postinstall` de los paquetes. El único comando de npm es `npm audit --package-lock-only --json`, que corre solo cuando cambió el checksum de un `package-lock.json` desde la última auditoría que corrió sin error de herramienta (`check.sh` audita todos los lockfiles). Los checksums se guardan fuera del repo, junto a los de pip (`*.npm.sha256`). Una auditoría fallida no guarda el checksum, así que la siguiente escritura reintenta.
-- **`package.json` sin `package-lock.json` es "no auditado" (not audited), nunca limpio.** Se reporta en cada escritura hasta que exista un lockfile. `yarn.lock` y `pnpm-lock.yaml` tampoco se auditan. Un `package.json` en una subcarpeta queda cubierto por un `package-lock.json` en una carpeta superior (workspaces).
-- **Qué puede y qué no puede hacer `npm audit`.** Solo encuentra vulnerabilidades ya conocidas (avisos del registro). No encuentra fallos desconocidos ni un paquete malicioso que nadie haya reportado. Envía datos de las dependencias al registro: la documentación de npm dice que "submits a description of the dependencies configured in your project to your default registry"; en la práctica son los nombres y versiones del lockfile (no verificamos los campos exactos). El registro es `registry.npmjs.org`, salvo que el `.npmrc` del proyecto o tu configuración de npm indiquen otro, así que los nombres de paquetes privados llegan a ese registro. Sin red, el hook informa "NOT AUDITED ... tool error", nunca limpio.
+- **`package.json` sin `package-lock.json` es "no auditado" (not audited), nunca limpio.** Los hooks lo reportan una vez, y de nuevo solo cuando ese `package.json` cambia (el checksum se guarda junto a los demás, `*.npm-nolock.sha256`), así que no se repite en cada escritura. `scripts/check.sh` siempre lo reporta. `yarn.lock` y `pnpm-lock.yaml` tampoco se auditan. Un `package.json` en una subcarpeta queda cubierto por un `package-lock.json` en una carpeta superior (workspaces).
+- **Qué puede y qué no puede hacer `npm audit`.** Solo encuentra vulnerabilidades ya conocidas (avisos del registro). No encuentra fallos desconocidos ni un paquete malicioso que nadie haya reportado. Envía datos de las dependencias al registro: la documentación de npm dice que "submits a description of the dependencies configured in your project to your default registry"; en la práctica son los nombres y versiones del lockfile (no verificamos los campos exactos). El registro es `registry.npmjs.org`, salvo que tu propia configuración de npm (`.npmrc` de usuario o global, variables de entorno) indique otro, así que los nombres de paquetes privados llegan a ese registro. **El `.npmrc` del proyecto no se usa:** un `.npmrc` de proyecto puede definir `registry=http://host/${SECRET}/`, y npm expandiría la variable de entorno y la enviaría a ese host. Por eso el kit copia solo `package.json` y `package-lock.json` a una carpeta temporal y audita allí (probado con un servidor HTTP local: no recibió ninguna petición). Sin red, el hook informa "NOT AUDITED ... tool error", nunca limpio.
 - **Semgrep no hace ninguna petición de red en los scripts del kit** (archivo de reglas local, métricas y chequeo de versión desactivados). También se ejecutó en un espacio de red sin red y dio los mismos hallazgos.
 - Dentro del repo del kit, el análisis estático y la revisión de dependencias excluyen `demo-app` y `tests/rules` (los ejemplos inseguros de las reglas) porque sus fallos son intencionales. Tu proyecto copiado no tiene esa exclusión, y no tiene esas carpetas.
 
