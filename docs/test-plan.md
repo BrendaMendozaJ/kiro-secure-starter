@@ -28,14 +28,14 @@ Kali GNU/Linux Rolling x86_64, Python 3.14.10, Node.js v24.24.0, npm 12.2.3, int
 
 The x64 SHA-256 in `install.sh` matched the real download (the check passed). The arm64 value was copied from the official checksums file and was **not** run.
 
-**Wording.** `check.sh` and the pre-commit hook now both say "N advisories in M packages" (pip-audit and `npm audit`). Real Next.js lockfile created today in `/tmp` (`next@9.0.0 react@16.9.0 react-dom@16.9.0`, `npm install --package-lock-only --ignore-scripts --legacy-peer-deps`; not committed): `npm audit` metadata `total: 42`, and
+**Wording.** `check.sh` and the pre-commit hook now both say "N distinct advisories affecting M packages" (pip-audit and `npm audit`). N counts each advisory ID once per lockfile; severity totals use those distinct advisories; M is the number of packages with at least one advisory. Real Next.js lockfile created today in `/tmp` (`next@9.0.0 react@16.9.0 react-dom@16.9.0`, `npm install --package-lock-only --ignore-scripts --legacy-peer-deps`; not committed): `npm audit` metadata `total: 42`, and
 
 ```
-check.sh:  Total: 142 advisories in 42 packages (7 critical, 59 high, 46 moderate, 30 low).
-hook:      [WARNING]  Dependencies: 142 advisories in 42 packages in ./package-lock.json (7 critical, 59 high, 46 moderate, 30 low). There is no earlier version of the file in HEAD ...
+check.sh:  Total: 41 distinct advisories affecting 42 packages (2 critical, 15 high, 16 moderate, 8 low).
+(re-run today after the change: `npm audit` metadata total 42; the earlier per-package count for that lockfile was 142 advisories. The hook output was not re-run on this lockfile.)
 ```
 
-Other lockfiles tried the same day, `npm audit` total: `next@13.0.0` 2, `next@9.5.0` 83, `next@10.0.0` 46, `next@11.0.0` 22, `next@12.0.0` 21. The project that gave "92 known vulnerabilities" and "41 vulnerable packages" was not on the machine, so it was not re-run and no 41-package project was reproduced. A first version that counted only a package's own advisories gave "35 advisories in 2 packages" for `next@13.0.0`, which hid the packages vulnerable through a dependency; the final version gives each such package the advisories of its dependency, so M equals what npm reports. `demo-app/requirements.txt`: "10 advisories in 2 packages". `scripts/test-hooks.sh` was updated to expect the new wording (48 advisories in 48 packages in its synthetic lockfile).
+Other lockfiles tried the same day, `npm audit` total: `next@13.0.0` 2, `next@9.5.0` 83, `next@10.0.0` 46, `next@11.0.0` 22, `next@12.0.0` 21. The project that gave "92 known vulnerabilities" and "41 vulnerable packages" was not on the machine, so it was not re-run and no 41-package project was reproduced. A first version that counted only a package's own advisories gave "35 advisories in 2 packages" for `next@13.0.0`, which hid the packages vulnerable through a dependency; the final version gives each such package the advisories of its dependency, so M equals what npm reports. `demo-app/requirements.txt`: "10 distinct advisories affecting 2 packages". `scripts/test-hooks.sh` was updated to expect the new wording (39 distinct advisories affecting 48 packages in its synthetic lockfile). New tests: one advisory inherited by 3 packages is "1 distinct advisories affecting 3 packages" in `check.sh`, the dependency hook and the pre-commit hook.
 
 **Not verified:** arm64; distributions other than Kali; the JavaScript/TypeScript checks inside Kiro IDE (hooks were run by hand); `install.sh --with-git-hook` into a repository whose `pre-commit` hook already exists (only `install-git-hook.sh`'s refusal is tested elsewhere); transitive Python dependencies of the installed tools are not hash-checked.
 

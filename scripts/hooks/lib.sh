@@ -327,6 +327,7 @@ except Exception:
 vulns = skipped = 0
 lines = []
 pkgs = set()
+ids = set()   # distinct advisory IDs in this file (one ID inherited by several packages counts once)
 for d in sorted(deps, key=lambda x: str(x.get("name"))):
     if "skip_reason" in d:
         skipped += 1
@@ -338,13 +339,14 @@ for d in sorted(deps, key=lambda x: str(x.get("name"))):
     for vid, fixes in sorted(seen.items()):
         vulns += 1
         pkgs.add(d["name"])
+        ids.add(vid)
         text = "%s==%s: %s (fixed in: %s)" % (d["name"], d["version"], vid, ", ".join(fixes) or "no fix listed")
         lines.append("VULN- " + text)
         # machine-readable record for pre-commit.sh (pip-audit gives no severity)
         print("ADV\tpip\t%s\t%s\t%s\tunknown\t%s" % (" ".join(str(sys.argv[2]).split()), d["name"], " ".join(str(vid).split()), " ".join(text.split())))
 if vulns:
     # pip-audit gives no severity, so the list is ordered by package name.
-    print("VULN  %s: %d advisories in %d packages" % (sys.argv[2], vulns, len(pkgs)))
+    print("VULN  %s: %d distinct advisories affecting %d packages" % (sys.argv[2], len(ids), len(pkgs)))
     print("\n".join(lines))
 sys.exit((1 if vulns else 0) | (4 if skipped else 0))
 PY
@@ -528,7 +530,8 @@ import re
 ORDER = ["critical", "high", "moderate", "low", "info"]
 def rank(s):
     return ORDER.index(s) if s in ORDER else 2
-# Advisories: one per package and advisory ID, the same count the pre-commit hook uses. A package that
+# Advisories: counted once per advisory ID (distinct), the same count the pre-commit hook uses. Packages
+# are counted separately: a package counts when it has at least one advisory, of its own or inherited. A package that
 # is vulnerable only through a dependency has the advisories of that dependency (followed through "via"),
 # so every vulnerable package that npm counts has at least one advisory.
 vul = d.get("vulnerabilities", {})
@@ -548,11 +551,14 @@ recs = set()
 for name in vul:
     for k, (sv, _) in eff(name).items():
         recs.add((name, k, sv))
+distinct = {}   # advisory key -> severity, each advisory once however many packages inherit it
+for _, k, sv in sorted(recs, key=lambda r: (rank(r[2]) if r[2] in ORDER else 2)):
+    distinct.setdefault(k, sv)
 bysev = {}
-for _, _, sv in recs:
+for sv in distinct.values():
     bysev[sv] = bysev.get(sv, 0) + 1
 counts = ", ".join("%d %s" % (bysev[s], s) for s in ORDER + ["unknown"] if bysev.get(s))
-print("Total: %d advisories in %d packages%s. Listed by severity, critical first; a package that is vulnerable only through a dependency is counted in one line." % (len(recs), len(set(r[0] for r in recs)), " (" + counts + ")" if counts else ""))
+print("Total: %d distinct advisories affecting %d packages%s. Listed by severity, critical first; a package that is vulnerable only through a dependency is counted in one line." % (len(distinct), len(set(r[0] for r in recs)), " (" + counts + ")" if counts else ""))
 # Installed versions from the lockfile, to spot a suggested fix that is OLDER than what is installed.
 inst = {}
 try:

@@ -239,8 +239,20 @@ print(json.dumps({"auditReportVersion": 2, "vulnerabilities": v, "metadata": {"v
   mkrepo d6; base; mklock "$R" lodash@4.17.15; headcommit
   mklock "$R" lodash@4.17.15 zz-marker@1.0.0; git -C "$R" add package.json package-lock.json
   OUT="$(cd "$R" && PATH="$W/fakebin2:$PATH" KSS_FAKE_AUDIT="$W/fake-audit.json" git commit -q -m x 2>&1)"; RC=$?; show 8
-  [ "$RC" -eq 0 ] && has "comparison with HEAD was not possible" && has "1 advisories in 1 packages" && ! has "BLOCKED"; t "HEAD audit fails, staged works: warns that the comparison was not possible" $?
+  [ "$RC" -eq 0 ] && has "comparison with HEAD was not possible" && has "1 distinct advisories affecting 1 packages" && ! has "BLOCKED"; t "HEAD audit fails, staged works: warns that the comparison was not possible" $?
 
+  # one advisory inherited by 3 packages: the pre-commit label counts it once
+  python3 -c '
+import json
+a = {"source": 1, "name": "zz-marker", "title": "Shared advisory", "url": "https://example.invalid/adv/shared", "severity": "high"}
+v = {"zz-marker": {"name": "zz-marker", "severity": "high", "isDirect": False, "via": [a], "fixAvailable": True}}
+for n in ("zz-mid-1", "zz-mid-2"):
+    v[n] = {"name": n, "severity": "high", "isDirect": True, "via": ["zz-marker"], "fixAvailable": True}
+print(json.dumps({"auditReportVersion": 2, "vulnerabilities": v, "metadata": {"vulnerabilities": {"critical": 0, "high": 3, "moderate": 0, "low": 0, "info": 0, "total": 3}}}))' > "$W/fake-audit3.json"
+  mkrepo d7; base; mklock "$R" lodash@4.17.15; headcommit
+  mklock "$R" lodash@4.17.15 zz-marker@1.0.0; git -C "$R" add package.json package-lock.json
+  OUT="$(cd "$R" && PATH="$W/fakebin2:$PATH" KSS_FAKE_AUDIT="$W/fake-audit3.json" git commit -q -m x 2>&1)"; RC=$?; show 8
+  [ "$RC" -eq 0 ] && has "1 distinct advisories affecting 3 packages in ./package-lock.json (1 high)" && ! has "BLOCKED"; t "pre-commit: one advisory inherited by 3 packages is 1 advisory affecting 3 packages" $?
   # pip
   mkrepo p1; base; printf 'flask==3.0.0\n' > "$R/requirements.txt"; headcommit
   printf 'flask==3.0.0\nurllib3==1.24.1\n' > "$R/requirements.txt"; git -C "$R" add requirements.txt; commit; show 10
@@ -271,7 +283,7 @@ sys.exit(0 if s and s == sorted(s) else 1)' "$1"
     cp -r "$KIT/scripts/hooks" "$KIT/scripts/rules" "$KIT/scripts/check.sh" "$P/scripts/"
   }
 
-  echo " -- npm audit: 48 advisories in 48 packages, the critical ones sort last alphabetically"
+  echo " -- npm audit: 39 distinct advisories affecting 48 packages, the critical ones sort last alphabetically"
   newproj npm
   printf '{"name":"big","version":"1.0.0","private":true}\n' > "$P/package.json"
   printf '{"name":"big","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"big","version":"1.0.0"},"node_modules/zz-next":{"version":"14.2.0"}}}\n' > "$P/package-lock.json"
@@ -300,7 +312,7 @@ print(json.dumps({"auditReportVersion": 2, "vulnerabilities": v, "metadata": {"v
   [ "$(wc -m < "$W/hook.txt")" -le 2500 ]; t "hook text is at most 2500 characters" $?
   grep -c 'zz-next (critical)\|zz-cross-spawn (critical)\|zz-fast-xml-parser (critical)' "$W/hook.txt" | grep -qx 3; t "all 3 critical packages are in the hook text" $?
   sed -n '/^Total:/{n;p}' "$W/hook.txt" | grep -q '(critical)'; t "totals come first, then a critical package" $?
-  grep -q '^Total: 48 advisories in 48 packages' "$W/hook.txt"; t "total line uses the kit wording: 48 advisories in 48 packages" $?
+  grep -q '^Total: 39 distinct advisories affecting 48 packages' "$W/hook.txt"; t "total line uses the kit wording: 39 distinct advisories affecting 48 packages" $?
   sorted_sev "$W/hook.txt"; t "hook text is sorted by severity" $?
   grep -q 'more finding(s) omitted.*bash scripts/check.sh' "$W/hook.txt"; t "ends with the omitted count and the check.sh hint" $?
   [ "$(tail -n 1 "$W/hook.txt" | cut -c1-3)" = "..." ] && ! tail -n 2 "$W/hook.txt" | head -n 1 | grep -q '\.\.\.$'; t "the text was cut at a full line" $?
@@ -313,6 +325,22 @@ print(json.dumps({"auditReportVersion": 2, "vulnerabilities": v, "metadata": {"v
   sed 's/^ *//' "$W/check.txt" | sorted_sev /dev/stdin; t "check.sh list is sorted the same way" $?
   [ "$(grep -n 'zz-' "$W/check.txt" | head -1 | cut -d: -f2- | grep -c critical)" -eq 1 ]; t "check.sh: the first listed package is a critical one" $?
 
+  echo " -- npm audit: one advisory inherited by 3 packages counts as 1 advisory affecting 3 packages"
+  newproj inh
+  printf '{"name":"inh","version":"1.0.0","private":true}\n' > "$P/package.json"
+  printf '{"name":"inh","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"inh","version":"1.0.0"}}}\n' > "$P/package-lock.json"
+  python3 -c '
+import json
+a = {"source": 1, "name": "zz-base", "title": "Shared advisory", "url": "https://example.invalid/adv/shared", "severity": "critical"}
+v = {"zz-base": {"name": "zz-base", "severity": "critical", "isDirect": False, "via": [a], "fixAvailable": True}}
+for n in ("zz-mid-1", "zz-mid-2"):
+    v[n] = {"name": n, "severity": "critical", "isDirect": True, "via": ["zz-base"], "fixAvailable": True}
+print(json.dumps({"auditReportVersion": 2, "vulnerabilities": v, "metadata": {"vulnerabilities": {"critical": 3, "high": 0, "moderate": 0, "low": 0, "info": 0, "total": 3}}}))' > "$W/audit-inh.json"
+  (cd "$P" && PATH="$W/fakebin:$PATH" KSS_FAKE_AUDIT="$W/audit-inh.json" KSS_STATE_DIR="$W/stI" bash scripts/check.sh "$P" 2>&1) > "$W/check.txt"
+  (cd "$P" && PATH="$W/fakebin:$PATH" KSS_FAKE_AUDIT="$W/audit-inh.json" KSS_STATE_DIR="$W/stI2" bash scripts/hooks/dependencies.sh </dev/null) | reason > "$W/hook.txt"
+  OUT="$(cat "$W/check.txt")"; show 5
+  grep -q 'Total: 1 distinct advisories affecting 3 packages (1 critical)' "$W/check.txt"; t "check.sh: 1 distinct advisories affecting 3 packages (1 critical)" $?
+  grep -q 'Total: 1 distinct advisories affecting 3 packages (1 critical)' "$W/hook.txt"; t "hook: the same total" $?
   echo " -- bandit: 45 MEDIUM findings and 2 HIGH ones in files that sort last"
   newproj py
   for i in $(seq -w 1 45); do printf 'x = eval(input())\n' > "$P/f$i.py"; done
@@ -338,7 +366,7 @@ print(json.dumps({"auditReportVersion": 2, "vulnerabilities": v, "metadata": {"v
   newproj pip; cp "$KIT/demo-app/requirements.txt" "$P/"
   (cd "$P" && KSS_STATE_DIR="$W/stP" bash scripts/hooks/dependencies.sh </dev/null) | reason > "$W/hook.txt"
   OUT="$(cat "$W/hook.txt")"; show 5
-  grep -q '[0-9]* advisories in [0-9]* packages' "$W/hook.txt" && [ "$(grep -n 'advisories in' "$W/hook.txt" | cut -d: -f1)" -lt "$(grep -n '^- ' "$W/hook.txt" | head -1 | cut -d: -f1)" ]; t "total line comes before the first vulnerability" $?
+  grep -q '[0-9]* distinct advisories affecting [0-9]* packages' "$W/hook.txt" && [ "$(grep -n "distinct advisories" "$W/hook.txt" | cut -d: -f1)" -lt "$(grep -n '^- ' "$W/hook.txt" | head -1 | cut -d: -f1)" ]; t "total line comes before the first vulnerability" $?
 fi
 
 echo

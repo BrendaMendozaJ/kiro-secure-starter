@@ -102,11 +102,12 @@ sort_records() { # most severe first, then by package
   awk -F'\t' 'BEGIN { r["critical"]=0; r["high"]=1; r["moderate"]=2; r["medium"]=2; r["low"]=3; r["info"]=4 }
               { printf "%d\t%s\n", ($5 in r) ? r[$5] : 2, $0 }' | sort -s -t $'\t' -k1,1n -k4,4 | cut -f2-
 }
-npk() { cut -f2,3 "$1" | sort -u | awk 'END { print NR }'; }   # packages (per file) in a records file
-label() { printf '%s advisories in %s packages' "$(nlines "$1")" "$(npk "$1")"; }   # the kit's one wording
+npk() { cut -f1,2,3 "$1" | sort -u | awk 'END { print NR }'; }   # packages (per kind and file) in a records file
+nadv() { cut -f1,2,4 "$1" | sort -u | awk 'END { print NR }'; }   # distinct advisories (per kind, file and ID)
+label() { printf '%s distinct advisories affecting %s packages' "$(nadv "$1")" "$(npk "$1")"; }   # the kit's one wording
 fmt_records() { awk -F'\t' '{ printf "- %s (%s): %s [%s]\n", $3, $5, $6, $2 }'; }
 sev_summary() {
-  awk -F'\t' '{ c[$5]++ }
+  awk -F'\t' '!(($1 FS $2 FS $4) in d) { d[$1 FS $2 FS $4] = 1; c[$5]++ }
               END { n = split("critical high moderate medium low info unknown", o, " "); s = ""
                     for (i = 1; i <= n; i++) if (c[o[i]]) s = s (s ? ", " : "") c[o[i]] " " (o[i] == "unknown" ? "with no severity given" : o[i])
                     print s }'
