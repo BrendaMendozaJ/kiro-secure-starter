@@ -44,3 +44,61 @@ Open items:
 - `bash scripts/verify.sh`: 4 `[OK]` lines, `ALL CHECKS PASSED.`, exit 0.
 - `bash scripts/check.sh` on the kit repo: 3 `[OK]`, `Result: all clean.`, exit 0.
 - `secrets.sh` and `static-analysis.sh` on the kit repo: "ran: no findings." JSON, exit 0. `dependencies.sh`: no output, exit 0.
+## JavaScript/TypeScript support (2026-12-22)
+Environment: Kali, Node.js v24.24.0, npm 12.2.3, Semgrep 1.190.0, Python 3.14.10, bandit 1.9.4, pip-audit 2.10.1, gitleaks 8.30.1. Hooks were run by hand with `</dev/null`, in copies of the kit under `/tmp/kt/*` created with only `.kiro/hooks`, `scripts/hooks`, `scripts/check.sh`, `scripts/rules/javascript.yml` and `.semgrepignore`. The Kiro IDE was not used for these tests. Nothing was committed or pushed, and no `sudo` was used.
+### 1. One safe and one unsafe example per rule
+`semgrep --test --config scripts/rules --metrics=off --disable-version-check tests/rules` (the examples were first in `scripts/rules` and were moved to `tests/rules`, so a project that copies `scripts/rules` does not receive unsafe code):
+```
+7/7: ✓ All tests passed
+No tests for fixes found.
+```
+`--json` showed every rule `passed=True` against both `javascript.js` and `javascript.ts`. Through the hook, a project holding the 17 unsafe examples (`ruleid` lines) reported:
+```
+- kss-js-eval app.js:5 (CWE-95)                          - kss-js-sql-built-from-text app.js:21 (CWE-89)
+- kss-js-eval app.js:7 (CWE-95)                          - kss-js-sql-built-from-text app.js:23 (CWE-89)
+- kss-js-function-constructor app.js:9 (CWE-95)          - kss-js-sql-built-from-text app.js:25 (CWE-89)
+- kss-js-function-constructor app.js:11 (CWE-95)         - kss-js-innerhtml-dynamic app.js:27 / 29 / 31 (CWE-79)
+- kss-js-child-process-dynamic-command app.js:13/15/17/19 (CWE-78)
+- kss-js-document-write-dynamic app.js:33 (CWE-79)       - kss-js-tls-verification-disabled app.js:35 / 37 (CWE-295)
+```
+That is 17 findings for 17 unsafe examples. The 17 safe examples: `{"hookSpecificOutput": ... "Static analysis ran: no findings."}`. A TypeScript file with ``cp.execSync(`echo ${name}`)`` (`import * as cp from "node:child_process"`) gave `kss-js-child-process-dynamic-command a.ts:2 (CWE-78)`.
+Bugs found and fixed while testing: a `$1` in a rule message was treated by Semgrep as a metavariable and tripled the findings; `metavariable-regex` is anchored at the start of the value; a greedy `.+` in `pattern-regex` made one SQL finding disappear; Semgrep's default ignore list skips `test/`, `tests/` and `*.min.js` (fixed with `.semgrepignore`, then `tests/a.js`, `test/b.js` and `src/e.min.js` were reported).
+### 2. Lockfile project with preinstall/postinstall scripts
+Project: root `package.json` with `preinstall`, `install`, `postinstall`, `prepare`, `preaudit` and `postaudit` scripts that each `touch` a file in `canary/`, plus a `file:evil` dependency whose `package.json` also has `preinstall` and `postinstall` markers, and a lockfile with `lodash@4.17.15`. Control: `npm run preinstall` created `canary/root-preinstall` (so the markers work); it was deleted. A spy `npm` earlier on `PATH` logged every call and ran the real one.
+```
+== run 1 (lock changed/new)   -> {"decision": "block", "reason": "Dependency audit FOUND SECURITY ISSUES ...
+== run 2 (lock unchanged)     -> (no output)
+== every npm invocation recorded:  npm audit --package-lock-only --json
+canaries: 0; node_modules present: no
+```
+The finding text was `- lodash (high): Command Injection in lodash https://github.com/advisories/GHSA-35jh-r3h4-6jhm; Prototype Pollution in lodash https://github.com/advisories/GHSA-p6mc-m468-83gw [fix: lodash@4.18.1]`. `check.sh` on the same project: `[FINDING] Dependencies (pip-audit, npm audit)`, 0 canary files.
+### 3. Python-only project without Node or Semgrep on PATH
+`env -i HOME=<empty dir> PATH=<dir with symlinks to bash, python3, find, ... bandit, pip-audit, gitleaks only>`:
+```
+node       (not found)
+npm        (not found)
+semgrep    (not found)
+bandit     /tmp/kt/pybin/bandit
+== clean project: check.sh rc=0
+[OK]       Static analysis (bandit: Python, Semgrep: JS/TS): no problems found.
+[OK]       Dependencies (pip-audit, npm audit): no problems found.
+== project with subprocess shell=True: [FINDING] bandit B602 (HIGH) ./app.py:3, rc=1
+```
+With the same PATH, a project that also has `x.js` and a `package.json` without lockfile gave exit 2: `Semgrep is not installed, so JavaScript/TypeScript files were NOT analyzed ... tool error, not a finding` and `./package.json: NOT AUDITED (no package-lock.json) ... This is not a clean result.` `bash scripts/verify.sh` with that PATH: bandit, pip-audit and gitleaks `[OK]`, then `[SKIP]` for Semgrep and npm, `ALL RUN CHECKS PASSED (2 skipped ...)`, exit 0.
+### 4. No network
+Run inside `unshare -rn` (user and network namespace; `curl https://registry.npmjs.org/` gave `Could not resolve host`):
+```
+Dependency audit NOT AUDITED (this is NOT a clean result, and not a vulnerability finding). ...
+npm audit failed on ./package-lock.json (exit code 1): NOT AUDITED. Likely no network or the registry is unreachable. This is a tool error, not a finding.
+npm warn audit request to https://registry.npmjs.org/-/npm/v1/security/advisories/bulk failed, reason: getaddrinfo EAI_AGAIN registry.npmjs.org
+[ERROR]    Dependencies (pip-audit, npm audit) (tool error, not a finding)   (check.sh, rc=2)
+```
+The state file was empty (0 bytes), so the next run with network reported the finding again. Semgrep on the unsafe project inside the same namespace still reported its findings (it needs no network).
+### 5. Other cases
+| Case | Result |
+|---|---|
+| `package.json` without a lockfile | hook: `NOT AUDITED (no package-lock.json) ... not a clean result`; `check.sh` rc=2 |
+| `package.json` with only `yarn.lock` | same "not audited" message |
+| npm workspace: `packages/a/package.json` with a root `package-lock.json` | covered by the root lock; hook silent, `check.sh` all clean |
+| Kit repo: `check.sh`, the three hooks, `verify.sh` | 3 `[OK]`, rc=0; hooks print "ran: no findings." and nothing for dependencies; `verify.sh` 6 `[OK]`, `ALL CHECKS PASSED.` |
+Open items: the JavaScript hooks were not run inside Kiro IDE; the exact fields `npm audit` sends are not verified; `npm audit` was only tested against `lodash`, one vulnerable package; Semgrep timeout of 100 s inside a 120 s hook timeout on very large repos is untested.

@@ -5,10 +5,11 @@
 Kit for coding more securely with Kiro. It includes:
 
 - **Steering** (`.kiro/steering/`): security rules for the agent, each with its source (OWASP 2025 or CWE).
-- **Hooks** (`.kiro/hooks/`): after the agent writes a file, gitleaks (secrets), bandit (static analysis) and pip-audit (dependencies) run and return their findings to the agent.
+- **Hooks** (`.kiro/hooks/`): after the agent writes a file, gitleaks (secrets), static analysis (bandit for Python, Semgrep for JavaScript/TypeScript) and dependency audits (pip-audit for `requirements.txt`, `npm audit` for `package-lock.json`) run and return their findings to the agent.
 - **demo-app/**: a Flask app that is **vulnerable on purpose**, to see how the tools detect flaws.
 - **scripts/verify.sh**: one command that checks the kit works.
 - **scripts/check.sh**: one command that checks your own project after manual edits.
+- **scripts/test-student-install.sh**: runs the README's copy commands against temporary projects and checks that the copied checks work.
 
 > **Warning:** `demo-app` is vulnerable on purpose. Use it only on your machine. It listens only on `127.0.0.1`. Do not publish it.
 
@@ -19,7 +20,8 @@ This is a personal learning project. It is not an official AWS or Kiro product.
 - Python 3.11 or newer (the demo-app was run on 3.14.10)
 - `python3`, `python3-venv` and `pip` (`sudo apt install python3 python3-venv python3-pip`)
 - `curl`, `tar` and `sha256sum`
-- Internet access (pip-audit queries PyPI/OSV)
+- Internet access (pip-audit queries PyPI/OSV; `npm audit` queries the npm registry; installing the tools downloads from PyPI)
+- Optional, only for JavaScript/TypeScript projects: Node.js and npm (npm 12 or newer recommended) and Semgrep (step 3). A Python-only project needs neither.
 - Kiro (IDE or CLI) to use hooks and steering
 
 ## Step-by-step installation
@@ -42,7 +44,19 @@ $HOME/.local/share/kss-venv/bin/bandit --version
 $HOME/.local/share/kss-venv/bin/pip-audit --version
 ```
 
-### 3. Install gitleaks
+### 3. Install Semgrep (optional, for JavaScript/TypeScript)
+
+Semgrep goes in its own virtual environment, also **outside the repo**:
+
+```bash
+python3 -m venv $HOME/.local/share/kss-semgrep-venv
+$HOME/.local/share/kss-semgrep-venv/bin/pip install semgrep
+$HOME/.local/share/kss-semgrep-venv/bin/semgrep --version
+```
+
+The kit's scripts look in that folder. They run Semgrep with `--metrics=off --disable-version-check` (and `SEMGREP_SEND_METRICS=off`, `SEMGREP_ENABLE_VERSION_CHECK=0`) and **only** with `scripts/rules/javascript.yml`, our own 7 rules. No registry rules are downloaded or copied. Do not add `--config auto` or run `semgrep login`: those talk to Semgrep's servers.
+
+### 4. Install gitleaks
 
 Download it **only** from the [official releases](https://github.com/gitleaks/gitleaks/releases). Pick the latest version and replace `X.Y.Z` in the commands (tested with 8.30.1; the file names `gitleaks_X.Y.Z_linux_x64.tar.gz` and `gitleaks_X.Y.Z_checksums.txt` exist for that version). The commands run in a subshell and a temporary folder, so your current directory does not change:
 
@@ -64,7 +78,7 @@ gitleaks version
 
 If `sha256sum` does not say `OK`, the subshell stops before extracting: **do not use the file**. If `gitleaks` is not found, add `~/.local/bin` to your `PATH`. The kit's scripts already look in `~/.local/bin` and `~/.local/share/kss-venv/bin`.
 
-### 4. Try the demo-app (optional)
+### 5. Try the demo-app (optional)
 
 ```bash
 python3 -m venv $HOME/.local/share/kss-demo-venv
@@ -75,13 +89,13 @@ curl "http://127.0.0.1:5000/search?name=ana"   # {"results":[[1,"ana"]]}
 kill %1
 ```
 
-### 5. Check everything
+### 6. Check everything
 
 ```bash
 bash scripts/verify.sh
 ```
 
-It exits 0 only if: bandit finds B608 in `demo-app`, pip-audit reports at least one vulnerability in `demo-app/requirements.txt`, gitleaks detects a random fake secret created in a temporary folder (and deleted), and gitleaks finds nothing in the repo. If a tool is missing, it prints instructions and exits non-zero.
+It exits 0 only if: bandit finds B608 in `demo-app`, pip-audit reports at least one vulnerability in `demo-app/requirements.txt`, gitleaks detects a random fake secret created in a temporary folder (and deleted), and gitleaks finds nothing in the repo. If a tool is missing, it prints instructions and exits non-zero. If Semgrep or npm is missing, the JavaScript/TypeScript checks print `[SKIP]` and the final line says they were skipped (exit 0, so a Python-only machine can still verify the Python side). With Semgrep installed it also runs `semgrep --test --config scripts/rules` on `tests/rules` (every rule flags its unsafe example and ignores its safe one), and with npm it runs `npm audit` on a throwaway lockfile with a known-vulnerable package (needs internet).
 
 ## Use the kit in your project
 
@@ -91,10 +105,13 @@ Copy only the hooks, the steering and the scripts they need. Do not copy the kit
 PROJECT=/path/to/your/project
 mkdir -p "$PROJECT/.kiro" "$PROJECT/scripts"
 cp -r .kiro/hooks .kiro/steering "$PROJECT/.kiro/"
-cp -r scripts/hooks scripts/check.sh "$PROJECT/scripts/"
+cp -r scripts/hooks scripts/rules scripts/check.sh "$PROJECT/scripts/"
+cp .semgrepignore "$PROJECT/"
 ```
 
-The hooks call `scripts/hooks/*.sh` from the project root, and those scripts use `scripts/hooks/lib.sh`, so the whole `scripts/hooks` folder is needed. Kiro is expected to load the hooks when the session starts.
+The hooks call `scripts/hooks/*.sh` from the project root, and those scripts use `scripts/hooks/lib.sh`, so the whole `scripts/hooks` folder is needed. `scripts/rules` holds only `javascript.yml`, the rules Semgrep runs; the unsafe examples that test the rules live in the kit's `tests/rules/` and are not copied. Kiro is expected to load the hooks when the session starts. In your project nothing is excluded except `.git`, `.venv`, `venv` and `node_modules`: your own `scripts/` and `tests/` folders are analyzed, and insecure code there is reported. `.semgrepignore` matters for that: without it Semgrep silently skips `test/`, `tests/` and `*.min.js` (its built-in default list); with it, those are scanned.
+
+To check that these exact commands give a working install, run `bash scripts/test-student-install.sh` (or pass `README.es.md`). It extracts the commands from the README, runs them against temporary projects and checks that a clean Python + JavaScript project passes and that insecure JavaScript (in the root, in `scripts/` and in `tests/`) and insecure Python are reported. It needs bandit, Semgrep and gitleaks, and no network.
 
 ## Check your project after manual edits
 
@@ -104,7 +121,7 @@ Hooks react to files the agent writes, not to your manual saves. After you edit 
 bash scripts/check.sh
 ```
 
-It runs gitleaks, bandit and pip-audit on the whole project. Exit codes: 0 clean, 1 findings, 2 a tool or network error or something not audited (not a finding). You can pass a folder: `bash scripts/check.sh /path/to/project`.
+It runs gitleaks, bandit (if there are Python files), Semgrep (if there are JavaScript/TypeScript files), pip-audit and `npm audit` on the whole project. Exit codes: 0 clean, 1 findings, 2 a tool or network error or something not audited (not a finding). You can pass a folder: `bash scripts/check.sh /path/to/project`.
 
 ## Hooks: important limits
 
@@ -118,7 +135,13 @@ It runs gitleaks, bandit and pip-audit on the whole project. Exit codes: 0 clean
   - **Transitive dependencies are not covered.** Only the packages you list are checked. To cover them, list the full resolved set pinned (for example generated by `pip-compile`).
 - **Secrets in git-ignored files:** inside a git repo, gitleaks findings in files that `git check-ignore` says are ignored (for example a local `.env`) are skipped. A `.env` that is not ignored, or is tracked, is still reported. Without a git repo, everything is reported.
 - **Files created through shell commands did not trigger any hook** in the IDE retest (the matcher is `write`). Hooks scan the whole project, so the next file write should catch them. That was observed for secrets and not tested for bandit. Run `bash scripts/check.sh` after such changes.
-- Inside the kit repo, static analysis and the dependency check skip `demo-app` because its flaws are intentional. Your copied project does not skip anything.
+- **Static analysis by language.** bandit runs only if the project has `.py` files. Semgrep runs only if it has `.js .jsx .mjs .cjs .ts .tsx .mts .cts` files. A missing tool is an error (never "clean") only for a language the project uses, so a Python-only project works without Node or Semgrep, and a JavaScript-only project works without bandit and pip-audit. If Semgrep is missing in a project with JS/TS files, the hook says "Semgrep is not installed ... NOT analyzed".
+- **Semgrep rules** (`scripts/rules/javascript.yml`, 7 rules, each with a CWE link): `eval`, `new Function`, dynamic `child_process` commands, SQL built from text, dynamic `innerHTML`/`outerHTML`/`insertAdjacentHTML`, dynamic `document.write`, and disabled TLS verification. They match code shapes and do **not** follow data between variables: `const q = "SELECT ... " + id; db.query(q)` is not detected. A clean result means "none of these shapes", not "secure". Child-process detection follows `require`/`import` of `child_process`; aliased named imports such as `import { execSync as run }` are not detected.
+- **npm: the kit never runs `npm install`, `npm ci`, `npm update` or `npm audit fix`.** Those can run `preinstall`/`postinstall` scripts of packages. The only npm command is `npm audit --package-lock-only --json`, run only when a `package-lock.json` checksum changed since the last audit that ran without a tool error (`check.sh` audits every lockfile). The checksums are stored outside the repo, next to the pip ones (`*.npm.sha256`). A failed audit does not store the checksum, so the next write retries.
+- **`package.json` without `package-lock.json` is "not audited", never clean.** It is reported on every write until a lockfile exists. `yarn.lock` and `pnpm-lock.yaml` are not audited either. A `package.json` in a subfolder is covered by a `package-lock.json` in a parent folder (workspaces).
+- **What `npm audit` can and cannot do.** It finds only vulnerabilities that are already known (advisories in the registry). It does not find unknown flaws or a malicious package nobody has reported. It sends data about the dependencies to the registry: the npm docs say it "submits a description of the dependencies configured in your project to your default registry"; in practice this is the package names and versions in the lockfile (we did not verify the exact fields). The registry is `registry.npmjs.org` unless the project's `.npmrc` or your npm config says otherwise, so private package names reach that registry. Without network the hook reports "NOT AUDITED ... tool error", never clean.
+- **Semgrep makes no network request in the kit's scripts** (local rules file, metrics and version check off). It also ran inside a network namespace with no network and gave the same findings.
+- Inside the kit repo, static analysis and the dependency check skip `demo-app` and `tests/rules` (the unsafe rule examples) because their flaws are intentional. Your copied project has no such exclusion, and does not have those folders.
 
 ## Verification status
 
@@ -132,7 +155,15 @@ Run on 2026-12-22 on Kali GNU/Linux Rolling with Python 3.14.10, bandit 1.9.4, p
 
 - Retested on 2026-12-22 in Kiro IDE 1.7.61 on Kali (Python 3.14.10, model Auto): all three `PostToolUse` hooks fire on file writes and their findings reach the agent (bandit B608, gitleaks `github-pat` with the value hidden, pip-audit PYSEC-2026-2151). Steering loads (the IDE shows "Included Steering").
 
-**Not verified:** the full text of the CWE pages. See [docs/sources.md](docs/sources.md): 20 URLs open, 17 support their rule and 3 only in part (A03:2025 for the pinning rule, Secrets Management, CWE-668).
+**JavaScript/TypeScript support** (added and tested 2026-12-22 on Kali with Node.js v24.24.0, npm 12.2.3 and Semgrep 1.190.0; details and real output in [docs/test-plan.md](docs/test-plan.md)):
+
+- `semgrep --test --config scripts/rules tests/rules`: 7/7 rules pass; each has an unsafe and a safe example in `tests/rules/javascript.js` and `javascript.ts`. Running the hook on a copy with all 17 unsafe examples reported 17 findings, and on the 17 safe ones reported none.
+- A project with a lockfile and `preinstall`/`install`/`postinstall`/`prepare` scripts in the root and in a `file:` dependency: the hook created no marker file and no `node_modules`. A spy `npm` recorded one call: `npm audit --package-lock-only --json`.
+- Python-only project with `node`, `npm` and `semgrep` not on `PATH`: `check.sh` and both hooks worked (exit 0 clean, or findings from bandit).
+- No network (`unshare -rn`): the hook and `check.sh` report `NOT AUDITED ... tool error` (exit 2) and store no checksum.
+- **Not verified:** the exact fields `npm audit` sends to the registry; the Kiro IDE was not used for the JavaScript hooks (they were run by hand with `</dev/null`, as the Python ones were first). Semgrep was installed with `pip`, which downloaded its dependencies from PyPI without hash checking.
+
+**Not verified:** the full text of the CWE pages. See [docs/sources.md](docs/sources.md): in the Python, web and base sections, 20 URLs open, 17 support their rule and 3 only in part (A03:2025 for the pinning rule, Secrets Management, CWE-668). In the JavaScript/TypeScript section, 9 URLs open, 8 support their rule and 1 only in part (CWE-295, which does not mention `rejectUnauthorized`). A URL can appear in both sections.
 
 ## License
 

@@ -1,0 +1,150 @@
+# Semgrep rules for JavaScript and TypeScript. Written for this kit; no registry rules are used or copied.
+# Run with: semgrep scan --config scripts/rules/javascript.yml --metrics=off --disable-version-check
+# Tests: tests/rules/javascript.js and tests/rules/javascript.ts
+#   run: semgrep --test --config scripts/rules --metrics=off --disable-version-check tests/rules
+# This folder holds only what a project needs. Do not put unsafe examples here.
+# Each rule cites a CWE page that was opened and read; see docs/sources.md.
+# These rules match code shapes. They do not trace data flow, so a query built in one
+# variable and passed to .query() in another place is not detected.
+rules:
+  - id: kss-js-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      eval() with a value that is not a string literal can run attacker-controlled code
+      (CWE-95, Eval Injection). Parse data with JSON.parse or use a lookup table instead of evaluating text.
+    metadata:
+      cwe: "CWE-95"
+      source: "https://cwe.mitre.org/data/definitions/95.html"
+    patterns:
+      - pattern: eval($X)
+      - pattern-not: eval("...")
+
+  - id: kss-js-function-constructor
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      new Function() / Function() with a value that is not a string literal compiles text into code
+      (CWE-95, Eval Injection). Use a real function or a lookup table.
+    metadata:
+      cwe: "CWE-95"
+      source: "https://cwe.mitre.org/data/definitions/95.html"
+    patterns:
+      - pattern-either:
+          - pattern: new Function(..., $X)
+          - pattern: Function(..., $X)
+      - pattern-not: new Function(..., "...")
+      - pattern-not: Function(..., "...")
+
+  - id: kss-js-child-process-dynamic-command
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A shell command built at run time (variable, template or concatenation) is passed to child_process
+      (CWE-78, OS Command Injection). Use execFile()/spawn() with a fixed program and an argument array, without shell: true.
+    metadata:
+      cwe: "CWE-78"
+      source: "https://cwe.mitre.org/data/definitions/78.html"
+    patterns:
+      - pattern-either:
+          - pattern: child_process.exec($CMD, ...)
+          - pattern: child_process.execSync($CMD, ...)
+          - pattern: "child_process.spawn($CMD, $ARGS, { ..., shell: true, ... })"
+          - pattern: "child_process.spawnSync($CMD, $ARGS, { ..., shell: true, ... })"
+          - pattern: require("node:child_process").exec($CMD, ...)
+          - pattern: require("node:child_process").execSync($CMD, ...)
+          - patterns:
+              - pattern-either:
+                  - pattern: $CP.exec($CMD, ...)
+                  - pattern: $CP.execSync($CMD, ...)
+                  - pattern: "$CP.spawn($CMD, $ARGS, { ..., shell: true, ... })"
+                  - pattern: "$CP.spawnSync($CMD, $ARGS, { ..., shell: true, ... })"
+              - pattern-either:
+                  - pattern-inside: |
+                      $CP = require("node:child_process");
+                      ...
+                  - pattern-inside: |
+                      import * as $CP from "node:child_process";
+                      ...
+                  - pattern-inside: |
+                      import $CP from "node:child_process";
+                      ...
+      # Dynamic means: not a plain quoted string and not a template literal without ${}.
+      - metavariable-regex:
+          metavariable: $CMD
+          regex: ^(?!"[^"\\\n]*"$|'[^'\\\n]*'$|`[^`$]*`$)
+
+  - id: kss-js-sql-built-from-text
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      An SQL statement is built with a template literal or string concatenation and passed to the database
+      (CWE-89, SQL Injection). Use placeholders (a question mark, or numbered parameters in PostgreSQL) and pass the values as a separate array.
+    metadata:
+      cwe: "CWE-89"
+      source: "https://cwe.mitre.org/data/definitions/89.html"
+    patterns:
+      - pattern: $DB.$M($Q, ...)
+      - metavariable-regex:
+          metavariable: $M
+          regex: ^(query|execute|exec|all|get|run|raw|unsafe|\$queryRawUnsafe|\$executeRawUnsafe)$
+      - metavariable-regex:
+          metavariable: $Q
+          regex: (?is).*?\b(select\b.+?\bfrom|insert\s+into|update\b.+?\bset|delete\s+from)\b
+      - metavariable-pattern:
+          metavariable: $Q
+          pattern-either:
+            - pattern: "`...${$X}...`"
+            - pattern: $A + $B
+            - pattern: $A.concat(...)
+
+  - id: kss-js-innerhtml-dynamic
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A value that is not a string literal is written as HTML with innerHTML, outerHTML or insertAdjacentHTML
+      (CWE-79, Cross-site Scripting). Use textContent, or sanitize the HTML with a reviewed library.
+    metadata:
+      cwe: "CWE-79"
+      source: "https://cwe.mitre.org/data/definitions/79.html"
+    patterns:
+      - pattern-either:
+          - pattern: $EL.innerHTML = $X
+          - pattern: $EL.innerHTML += $X
+          - pattern: $EL.outerHTML = $X
+          - pattern: $EL.insertAdjacentHTML($POS, $X)
+      - pattern-not: $EL.innerHTML = "..."
+      - pattern-not: $EL.innerHTML += "..."
+      - pattern-not: $EL.outerHTML = "..."
+      - pattern-not: $EL.insertAdjacentHTML($POS, "...")
+
+  - id: kss-js-document-write-dynamic
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      document.write() with a value that is not a string literal writes unescaped markup into the page
+      (CWE-79, Cross-site Scripting). Build DOM nodes with createElement and textContent.
+    metadata:
+      cwe: "CWE-79"
+      source: "https://cwe.mitre.org/data/definitions/79.html"
+    patterns:
+      - pattern-either:
+          - pattern: document.write($X)
+          - pattern: document.writeln($X)
+      - pattern-not: document.write("...")
+      - pattern-not: document.writeln("...")
+
+  - id: kss-js-tls-verification-disabled
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      TLS certificate verification is turned off (CWE-295, certificate not validated). Remove
+      rejectUnauthorized: false and NODE_TLS_REJECT_UNAUTHORIZED=0; trust the right CA with the ca option instead.
+    metadata:
+      cwe: "CWE-295"
+      source: "https://cwe.mitre.org/data/definitions/295.html"
+    pattern-either:
+      - pattern: "{ ..., rejectUnauthorized: false, ... }"
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = 0
+      - pattern: process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = "0"

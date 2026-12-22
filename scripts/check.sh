@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Checks a project for secrets (gitleaks), insecure Python (bandit) and vulnerable
-# dependencies (pip-audit). Run it after you edit files by hand, because the hooks
+# Checks a project for secrets (gitleaks), insecure code (bandit for Python, Semgrep for
+# JavaScript/TypeScript) and known-vulnerable dependencies (pip-audit, npm audit).
+# Bandit and Semgrep run only when the project has files of that language. Run it after you edit files by hand, because the hooks
 # only react to files the agent writes.
 #
 # Usage: bash scripts/check.sh [PROJECT_DIR]   (default: the folder that contains scripts/)
 # Exit codes: 0 all clean, 1 findings, 2 a tool or network error, or something not audited.
 set -u
 if [ $# -gt 1 ] || [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
-  sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -u/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
   exit 0
 fi
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
@@ -37,9 +38,9 @@ section() { # $1 = name, rest = function and args
 
 echo "Checking $ROOT"
 section "Secrets (gitleaks)" run_secrets
-section "Static analysis (bandit)" run_static
-section "Dependencies (pip-audit)" run_deps all
-echo "Note: only pinned (name==version) requirements are audited. Transitive dependencies are not covered."
+section "Static analysis (bandit: Python, Semgrep: JS/TS)" run_static
+section "Dependencies (pip-audit, npm audit)" run_deps all
+echo "Note: pip-audit covers only pinned (name==version) requirements, not transitive ones. npm audit covers package-lock.json only, finds only known issues, and sends package names and versions to the npm registry."
 
 if [ "$errors" -gt 0 ]; then echo "Result: a check could not run. Fix the setup and run again."; exit 2; fi
 if [ "$findings" -gt 0 ]; then echo "Result: findings above."; exit 1; fi

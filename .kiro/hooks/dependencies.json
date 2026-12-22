@@ -3,7 +3,7 @@
   "hooks": [
     {
       "name": "Dependency audit",
-      "description": "Runs pip-audit after the agent writes a file, only when a requirements.txt checksum changed since the last successful check.",
+      "description": "Runs pip-audit (requirements.txt) and npm audit --package-lock-only (package-lock.json) after the agent writes a file, only when that file's checksum changed since the last successful check. A package.json with no lockfile is reported as not audited.",
       "trigger": "PostToolUse",
       "matcher": "write",
       "action": {

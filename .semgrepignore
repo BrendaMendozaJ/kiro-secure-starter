@@ -1,0 +1,8 @@
+# Used by Semgrep (JavaScript/TypeScript static analysis). When this file exists, Semgrep does NOT
+# apply its built-in default ignore list, which skips test/, tests/ and *.min.js without telling you.
+# Test code runs in CI with your credentials, so the kit scans it too.
+# Add your own build folders here (for example dist/ or coverage/).
+node_modules/
+.git/
+.venv/
+venv/

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PostToolUse hook (matcher "write"): analyzes Python code with bandit.
+# PostToolUse hook (matcher "write"): analyzes Python with bandit and JavaScript/TypeScript with Semgrep, each only when such files exist.
 # Clean run: tells the agent there are no findings. Findings or tool errors: exit 0 and print JSON with
 # decision "block", which is the form that reaches the agent in Kiro IDE.
 set -u
