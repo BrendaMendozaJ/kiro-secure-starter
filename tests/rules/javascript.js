@@ -68,6 +68,74 @@ function sqlTests(db, req) {
   logger.query(`user ${req.params.id} asked for help`);
 }
 
+// Taint mode: the text is built in a variable and used later in the same function.
+function sqlVariableTests(db, req, cache, http) {
+  // Unsafe
+  const q1 = `SELECT * FROM users WHERE id = ${req.params.id}`;
+  // ruleid: kss-js-sql-built-from-text
+  db.query(q1);
+
+  let q2 = "SELECT * FROM users WHERE 1=1";
+  q2 += " AND name = '" + req.query.name + "'";
+  // ruleid: kss-js-sql-built-from-text
+  db.query(q2);
+
+  const q3 = "DELETE FROM users WHERE id = ".concat(req.params.id);
+  // ruleid: kss-js-sql-built-from-text
+  db.execute(q3);
+
+  const q4 = `SELECT * FROM users WHERE id = ${req.params.id}`;
+  // ruleid: kss-js-sql-built-from-text
+  db.query({ text: q4 });
+
+  const q5 = `
+    SELECT id, name
+    FROM users
+    WHERE name = '${req.query.name}'
+    ORDER BY id
+  `;
+  // ruleid: kss-js-sql-built-from-text
+  db.query(q5);
+
+  // Safe
+  const s1 = "SELECT * FROM users WHERE id = $1 AND name = $2";
+  // ok: kss-js-sql-built-from-text
+  db.query(s1, [req.params.id, req.query.name]);
+
+  const s2 = "SELECT * FROM " + "users WHERE id = ?";
+  // ok: kss-js-sql-built-from-text
+  db.query(s2, [req.params.id]);
+
+  let s3 = "SELECT * FROM users WHERE 1=1";
+  s3 += " AND active = 1";
+  // ok: kss-js-sql-built-from-text
+  db.query(s3);
+
+  const like = `%${req.query.term}%`;
+  // ok: kss-js-sql-built-from-text
+  db.query("SELECT * FROM users WHERE name LIKE ?", [like]);
+
+  const key = `select-from-${req.params.id}`;
+  // ok: kss-js-sql-built-from-text
+  cache.get(key);
+
+  const url = `/api/update/${req.params.id}/set`;
+  // ok: kss-js-sql-built-from-text
+  http.get(url);
+}
+
+class UserRepo {
+  constructor(db) {
+    this.db = db;
+  }
+
+  findByName(name) {
+    const sql = `SELECT * FROM users WHERE name = '${name}'`;
+    // ruleid: kss-js-sql-built-from-text
+    return this.db.query(sql);
+  }
+}
+
 // ---- kss-js-innerhtml-dynamic (CWE-79)
 function innerHtmlTests(el, req) {
   // ruleid: kss-js-innerhtml-dynamic
@@ -102,4 +170,18 @@ function tlsTests(https) {
   https.get("https://example.com", { rejectUnauthorized: true });
   // ok: kss-js-tls-verification-disabled
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = "1";
+}
+
+// SQL split into pieces, and reassigned with q = q + ...
+function sqlPieces(db, n) {
+  const split = "SELECT * " + "FROM users WHERE id = " + n;
+  // ruleid: kss-js-sql-built-from-text
+  db.query(split);
+  let again = "SELECT * FROM users";
+  again = again + " WHERE a = " + n;
+  // ruleid: kss-js-sql-built-from-text
+  db.query(again);
+  const fixed = "SELECT id " + "FROM users " + "WHERE id = ?";
+  // ok: kss-js-sql-built-from-text
+  db.query(fixed, [n]);
 }

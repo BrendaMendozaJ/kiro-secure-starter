@@ -21,6 +21,6 @@ Each rule below matches a Semgrep rule in `scripts/rules/javascript.yml`. The ru
 10. Never turn off TLS verification (`rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED=0`). Trust a private CA with the `ca` option. Source: [CWE-295](https://cwe.mitre.org/data/definitions/295.html) (rule `kss-js-tls-verification-disabled`).
 
 ## Limits of the checks
-- The Semgrep rules match code shapes. They do not follow data across variables: `const q = "SELECT ... " + id; db.query(q)` is not detected. A clean result means "none of these shapes", not "secure".
+- Most Semgrep rules match code shapes. The SQL rule follows data inside one function: `const q = `SELECT ... ${id}`; db.query(q)` is detected. It does not follow data across functions or files. A clean result means "none of these shapes", not "secure".
 - `npm audit` finds only vulnerabilities that are already known. It sends data about the dependencies in `package-lock.json` to the npm registry (in practice names and versions; the exact fields are not verified). See the README.
 - A `package.json` without `package-lock.json` is reported as not audited, never as clean. `yarn.lock` and `pnpm-lock.yaml` are not audited.

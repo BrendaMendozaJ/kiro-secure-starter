@@ -39,6 +39,72 @@ export function sqlTs(db: any, id: string): void {
   db.query("SELECT * FROM users WHERE id = $1", [id]);
 }
 
+// Taint mode: the text is built in a variable and used later in the same function.
+export function sqlVariableTs(db: any, cache: any, http: any, id: string, term: string): void {
+  // Unsafe
+  const q1 = `SELECT * FROM users WHERE id = ${id}`;
+  // ruleid: kss-js-sql-built-from-text
+  db.query(q1);
+
+  let q2 = "SELECT * FROM users WHERE 1=1";
+  q2 += " AND name = '" + term + "'";
+  // ruleid: kss-js-sql-built-from-text
+  db.query(q2);
+
+  const q3 = "DELETE FROM users WHERE id = ".concat(id);
+  // ruleid: kss-js-sql-built-from-text
+  db.execute(q3);
+
+  const q4 = `SELECT * FROM users WHERE id = ${id}`;
+  // ruleid: kss-js-sql-built-from-text
+  db.query({ text: q4 });
+
+  const q5 = `
+    SELECT id, name
+    FROM users
+    WHERE name = '${term}'
+    ORDER BY id
+  `;
+  // ruleid: kss-js-sql-built-from-text
+  db.query(q5);
+
+  // Safe
+  const s1 = "SELECT * FROM users WHERE id = $1 AND name = $2";
+  // ok: kss-js-sql-built-from-text
+  db.query(s1, [id, term]);
+
+  const s2 = "SELECT * FROM " + "users WHERE id = ?";
+  // ok: kss-js-sql-built-from-text
+  db.query(s2, [id]);
+
+  let s3 = "SELECT * FROM users WHERE 1=1";
+  s3 += " AND active = 1";
+  // ok: kss-js-sql-built-from-text
+  db.query(s3);
+
+  const like = `%${term}%`;
+  // ok: kss-js-sql-built-from-text
+  db.query("SELECT * FROM users WHERE name LIKE ?", [like]);
+
+  const key = `select-from-${id}`;
+  // ok: kss-js-sql-built-from-text
+  cache.get(key);
+
+  const url = `/api/update/${id}/set`;
+  // ok: kss-js-sql-built-from-text
+  http.get(url);
+}
+
+export class UserRepo {
+  constructor(private db: any) {}
+
+  findByName(name: string): unknown {
+    const sql = `SELECT * FROM users WHERE name = '${name}'`;
+    // ruleid: kss-js-sql-built-from-text
+    return this.db.query(sql);
+  }
+}
+
 // ---- kss-js-innerhtml-dynamic (CWE-79)
 export function innerHtmlTs(el: HTMLElement, name: string): void {
   // ruleid: kss-js-innerhtml-dynamic
@@ -61,4 +127,18 @@ export function tlsTs(https: any): void {
   https.get("https://example.com", { rejectUnauthorized: false });
   // ok: kss-js-tls-verification-disabled
   https.get("https://example.com", { rejectUnauthorized: true });
+}
+
+// SQL split into pieces, and reassigned with q = q + ...
+function sqlPieces(db, n) {
+  const split = "SELECT * " + "FROM users WHERE id = " + n;
+  // ruleid: kss-js-sql-built-from-text
+  db.query(split);
+  let again = "SELECT * FROM users";
+  again = again + " WHERE a = " + n;
+  // ruleid: kss-js-sql-built-from-text
+  db.query(again);
+  const fixed = "SELECT id " + "FROM users " + "WHERE id = ?";
+  // ok: kss-js-sql-built-from-text
+  db.query(fixed, [n]);
 }

@@ -37,7 +37,7 @@ check.sh:  Total: 41 distinct advisories affecting 42 packages (2 critical, 15 h
 
 Other lockfiles tried the same day, `npm audit` total: `next@13.0.0` 2, `next@9.5.0` 83, `next@10.0.0` 46, `next@11.0.0` 22, `next@12.0.0` 21. The project that gave "92 known vulnerabilities" and "41 vulnerable packages" was not on the machine, so it was not re-run and no 41-package project was reproduced. A first version that counted only a package's own advisories gave "35 advisories in 2 packages" for `next@13.0.0`, which hid the packages vulnerable through a dependency; the final version gives each such package the advisories of its dependency, so M equals what npm reports. `demo-app/requirements.txt`: "10 distinct advisories affecting 2 packages". `scripts/test-hooks.sh` was updated to expect the new wording (39 distinct advisories affecting 48 packages in its synthetic lockfile). New tests: one advisory inherited by 3 packages is "1 distinct advisories affecting 3 packages" in `check.sh`, the dependency hook and the pre-commit hook.
 
-**Not verified:** arm64; distributions other than Kali; the JavaScript/TypeScript checks inside Kiro IDE (hooks were run by hand); `install.sh --with-git-hook` into a repository whose `pre-commit` hook already exists (only `install-git-hook.sh`'s refusal is tested elsewhere); transitive Python dependencies of the installed tools are not hash-checked.
+**Not verified:** arm64; distributions other than Kali; `install.sh --with-git-hook` into a repository whose `pre-commit` hook already exists (only `install-git-hook.sh`'s refusal is tested elsewhere); transitive Python dependencies of the installed tools are not hash-checked.
 
 ## Earlier runs
 
@@ -71,6 +71,8 @@ Retested on 2026-12-22 in Kiro IDE 1.7.61 on Kali, Python 3.14.10, model Auto:
 
 - All three `PostToolUse` hooks fire on file writes and their findings reach the agent: bandit B608, gitleaks `github-pat` with the value hidden, pip-audit PYSEC-2026-2151.
 - Steering loads ("Included Steering" is shown).
+- **Verified** on 2026-12-22 (Kiro IDE 1.7.61, Kali): the JavaScript/TypeScript checks inside Kiro IDE. This test found the case the earlier SQL rule missed: `const query = `SELECT ... ${x}`; db.query(query)`. The rule was rewritten in taint mode. It follows data inside one function, not across functions or files.
+- New SQL examples in `tests/rules/javascript.js` and `.ts` (unsafe: query in a variable, `let` plus `+=`, `.concat`, `{ text: ... }`, multi-line template, class method; safe: placeholders, `+=` with a literal, LIKE value as a parameter, cache key, URL). Known miss: a function that only returns the SQL text is not reported.
 - Secrets and static analysis report "ran: no findings." when clean. The dependency hook stays silent when clean or unchanged.
 - Files created through shell commands did not trigger any hook. Hooks scan the whole project, so the next file write should catch them. Observed for secrets, not tested for bandit.
 
@@ -142,4 +144,4 @@ The state file was empty (0 bytes), so the next run with network reported the fi
 | `package.json` with only `yarn.lock` | same "not audited" message |
 | npm workspace: `packages/a/package.json` with a root `package-lock.json` | covered by the root lock; hook silent, `check.sh` all clean |
 | Kit repo: `check.sh`, the three hooks, `verify.sh` | 3 `[OK]`, rc=0; hooks print "ran: no findings." and nothing for dependencies; `verify.sh` 6 `[OK]`, `ALL CHECKS PASSED.` |
-Open items: the JavaScript hooks were not run inside Kiro IDE; the exact fields `npm audit` sends are not verified; `npm audit` was only tested against `lodash`, one vulnerable package; Semgrep timeout of 100 s inside a 120 s hook timeout on very large repos is untested.
+Open items: the exact fields `npm audit` sends are not verified; `npm audit` was only tested against `lodash`, one vulnerable package; Semgrep timeout of 100 s inside a 120 s hook timeout on very large repos is untested.

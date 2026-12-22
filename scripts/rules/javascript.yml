@@ -4,8 +4,8 @@
 #   run: semgrep --test --config scripts/rules --metrics=off --disable-version-check tests/rules
 # This folder holds only what a project needs. Do not put unsafe examples here.
 # Each rule cites a CWE page that was opened and read; see docs/sources.md.
-# These rules match code shapes. They do not trace data flow, so a query built in one
-# variable and passed to .query() in another place is not detected.
+# Most rules match code shapes. kss-js-sql-built-from-text uses taint mode: it follows the text
+# inside one function (a query built in a variable and passed to .query() is detected), not across functions or files.
 rules:
   - id: kss-js-eval
     languages: [javascript, typescript]
@@ -83,20 +83,42 @@ rules:
     metadata:
       cwe: "CWE-89"
       source: "https://cwe.mitre.org/data/definitions/89.html"
-    patterns:
-      - pattern: $DB.$M($Q, ...)
-      - metavariable-regex:
-          metavariable: $M
-          regex: ^(query|execute|exec|all|get|run|raw|unsafe|\$queryRawUnsafe|\$executeRawUnsafe)$
-      - metavariable-regex:
-          metavariable: $Q
-          regex: (?is).*?\b(select\b.+?\bfrom|insert\s+into|update\b.+?\bset|delete\s+from)\b
-      - metavariable-pattern:
-          metavariable: $Q
-          pattern-either:
-            - pattern: "`...${$X}...`"
-            - pattern: $A + $B
-            - pattern: $A.concat(...)
+    # Taint mode: follows the text from where it is built to the database call, inside one function.
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: "`...${$X}...`"
+              - pattern: $A + $B
+              - pattern: $A.concat(...)
+          - pattern: $SQL
+          # Not dynamic: only quoted strings joined with +.
+          - metavariable-regex:
+              metavariable: $SQL
+              regex: (?s)^(?!\s*("[^"\\]*"|'[^'\\]*')(\s*\+\s*("[^"\\]*"|'[^'\\]*'))*\s*$)
+          - metavariable-regex:
+              metavariable: $SQL
+              regex: (?is).*?(\bselect\s.+?[\s"'`]from\s|\binsert\s+into\s|\bupdate\s+\S+\s+set\s|\bdelete\s+from\s)
+      - patterns:
+          - pattern-either:
+              - pattern: $V += $ADD
+              - pattern: $V = $V + $ADD
+              - pattern: $V = $V + $MORE + $ADD
+          - pattern-not: $V += "..."
+          - pattern-not: $V = $V + "..."
+          - pattern-inside: |
+              $V = $START;
+              ...
+          - metavariable-regex:
+              metavariable: $START
+              regex: (?is).*?(\bselect\s.+?[\s"'`]from\s|\binsert\s+into\s|\bupdate\s+\S+\s+set\s|\bdelete\s+from\s)
+    pattern-sinks:
+      - patterns:
+          - pattern: $DB.$M($Q, ...)
+          - focus-metavariable: $Q
+          - metavariable-regex:
+              metavariable: $M
+              regex: ^(query|execute|exec|all|get|run|raw|unsafe|\$queryRawUnsafe|\$executeRawUnsafe)$
 
   - id: kss-js-innerhtml-dynamic
     languages: [javascript, typescript]
