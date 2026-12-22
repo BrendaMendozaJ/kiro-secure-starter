@@ -6,8 +6,10 @@
 #   - Secrets (gitleaks) and static analysis (bandit, Semgrep): findings BLOCK the commit.
 #     A missing or failing tool also blocks, with install steps.
 #   - Dependencies (pip-audit, npm audit) run only when a requirements.txt, package.json or
-#     package-lock.json is staged. Known vulnerabilities block. A network or tool error
-#     only warns.
+#     package-lock.json is staged. The staged version is compared with the version in HEAD:
+#     the commit is blocked only if it ADDS an advisory that HEAD does not have, and only
+#     the new ones are shown. Old vulnerabilities, a file with no version in HEAD (first
+#     commit), a failed HEAD audit and network or tool errors only warn.
 # Skip it with: git commit --no-verify. Comments such as nosec, nosemgrep and
 # gitleaks:allow in the code can hide findings from the tools.
 # Exit codes: 0 commit allowed, 1 commit blocked.
@@ -29,10 +31,26 @@ while IFS= read -r -d '' f; do
 done < <(git diff --cached --name-only -z --diff-filter=ACMRT)
 
 STAGE="$(mktemp -d)" || { echo "pre-commit: could not create a temporary directory. Commit blocked." >&2; exit 1; }
-trap 'rm -rf "$STAGE"' EXIT
+WORK="$(mktemp -d)" || { echo "pre-commit: could not create a temporary directory. Commit blocked." >&2; exit 1; }
+HEADDIR=""
+trap 'rm -rf "$STAGE" "$WORK" "$HEADDIR"' EXIT
 if ! git checkout-index -a -f --prefix="$STAGE/"; then
   echo "pre-commit: could not read the staged files. Commit blocked." >&2
   exit 1
+fi
+# The committed (HEAD) version of the dependency files, to compare with the staged ones.
+# HEAD_STATE: none = no commit yet, ok = extracted, failed = could not be extracted.
+HEAD_STATE=none
+if [ "$manifest_staged" -eq 1 ] && git rev-parse --verify -q HEAD >/dev/null 2>&1; then
+  HEAD_STATE=ok
+  HEADDIR="$(mktemp -d)" || HEAD_STATE=failed
+  heads=()
+  while IFS= read -r -d '' f; do
+    case "${f##*/}" in requirements.txt|package.json|package-lock.json) heads+=("$f") ;; esac
+  done < <(git ls-tree -r -z --name-only --full-name HEAD)
+  if [ "$HEAD_STATE" = ok ] && [ "${#heads[@]}" -gt 0 ]; then
+    git archive --format=tar HEAD -- "${heads[@]}" | tar -x -C "$HEADDIR" 2>/dev/null || HEAD_STATE=failed
+  fi
 fi
 # Git sets GIT_DIR and GIT_INDEX_FILE for hooks. The checks must not see the real repo.
 # shellcheck disable=SC2046
@@ -76,10 +94,97 @@ report() { # $1 = name, $2 = "block" (errors block) or "warn" (errors only warn)
   esac
 }
 
+# ---- Dependencies: compare the staged audit with the audit of HEAD ------------------
+# Advisory records (see DEP_ADVISORIES in lib.sh): kind, file, package, id, severity, text.
+# An advisory is "the same" when kind, file, package and id are equal.
+nlines() { awk 'END { print NR }' "$1"; }
+sort_records() { # most severe first, then by package
+  awk -F'\t' 'BEGIN { r["critical"]=0; r["high"]=1; r["moderate"]=2; r["medium"]=2; r["low"]=3; r["info"]=4 }
+              { printf "%d\t%s\n", ($5 in r) ? r[$5] : 2, $0 }' | sort -s -t $'\t' -k1,1n -k4,4 | cut -f2-
+}
+fmt_records() { awk -F'\t' '{ printf "- %s (%s): %s [%s]\n", $3, $5, $6, $2 }'; }
+sev_summary() {
+  awk -F'\t' '{ c[$5]++ }
+              END { n = split("critical high moderate medium low info unknown", o, " "); s = ""
+                    for (i = 1; i <= n; i++) if (c[o[i]]) s = s (s ? ", " : "") c[o[i]] " " (o[i] == "unknown" ? "with no severity given" : o[i])
+                    print s }'
+}
+only_in_first() { # records of file $1 whose key is not in file $2
+  awk -F'\t' 'FILENAME == ARGV[1] { h[$1 FS $2 FS $3 FS $4] = 1; next } !(($1 FS $2 FS $3 FS $4) in h)' "$2" "$1"
+}
+warn_group() { # $1 = records file, $2 = reason text
+  local n files crit
+  n="$(nlines "$1")"; [ "$n" -gt 0 ] || return 0
+  files="$(cut -f2 "$1" | sort -u | tr '\n' ' ')"
+  echo "[WARNING]  Dependencies: $n known vulnerabilities in ${files% }: $(sev_summary < "$1"). $2 The commit is NOT blocked." >&2
+  awk -F'\t' '$5 == "critical"' "$1" > "$WORK/crit"
+  if [ -s "$WORK/crit" ]; then
+    echo "    Critical ones:" >&2
+    sort_records < "$WORK/crit" | fmt_records | head -n 20 | sed 's/^/    /' >&2
+  fi
+  warned=1
+}
+check_dependencies() {
+  local f_aud="$WORK/s.aud" file cls n_new n_rem n_fixed n_old problems
+  run_deps all
+  printf '%s\n' "$DEP_ADVISORIES" | sed '/^$/d' | sort -u > "$WORK/s.adv"
+  printf '%s\n' "$DEP_AUDITED" | sed '/^$/d' | sort -u > "$f_aud"
+  problems="$DEP_PROBLEMS"
+  : > "$WORK/h.adv"; : > "$WORK/h.aud"
+  if [ "$HEAD_STATE" = ok ] && [ -s "$f_aud" ] && [ -n "$(find "$HEADDIR" -type f -print -quit)" ]; then
+    ROOT="$HEADDIR"; cd "$HEADDIR" || return 1
+    run_deps all
+    printf '%s\n' "$DEP_ADVISORIES" | sed '/^$/d' | sort -u > "$WORK/h.adv"
+    printf '%s\n' "$DEP_AUDITED" | sed '/^$/d' | sort -u > "$WORK/h.aud"
+    ROOT="$STAGE"; cd "$STAGE" || return 1
+  fi
+  # Sort each staged file's advisories: cmp = HEAD has the file and its audit worked,
+  # first = HEAD has no such file, nocmp = HEAD has it but its audit failed.
+  : > "$WORK/s.cmp"; : > "$WORK/h.cmp"; : > "$WORK/s.first"; : > "$WORK/s.nocmp"
+  while IFS= read -r file; do
+    cls=first
+    if [ "$HEAD_STATE" = failed ]; then
+      cls=nocmp
+    elif [ "$HEAD_STATE" = ok ] && [ -e "$HEADDIR/$file" ]; then
+      if grep -qxF -- "$file" "$WORK/h.aud"; then cls=cmp; else cls=nocmp; fi
+    fi
+    F="$file" awk -F'\t' '$2 == ENVIRON["F"]' "$WORK/s.adv" >> "$WORK/s.$cls"
+    [ "$cls" = cmp ] && F="$file" awk -F'\t' '$2 == ENVIRON["F"]' "$WORK/h.adv" >> "$WORK/h.cmp"
+  done < "$f_aud"
+  only_in_first "$WORK/s.cmp" "$WORK/h.cmp" > "$WORK/new.adv"
+  only_in_first "$WORK/h.cmp" "$WORK/s.cmp" > "$WORK/fixed.adv"
+  n_new="$(nlines "$WORK/new.adv")"; n_rem="$(nlines "$WORK/s.cmp")"; n_fixed="$(nlines "$WORK/fixed.adv")"
+  n_old=$((n_rem - n_new))
+  local fixed_txt=""
+  [ "$n_fixed" -gt 0 ] && fixed_txt=" This commit fixes $n_fixed."
+  if [ "$n_new" -gt 0 ]; then
+    echo "[BLOCKED]  Dependencies: this commit ADDS $n_new advisories that HEAD does not have. Only the new ones are shown:" >&2
+    sort_records < "$WORK/new.adv" | fmt_records | head -n 30 | sed 's/^/    /' >&2
+    [ "$n_new" -gt 30 ] && echo "    ... $((n_new - 30)) more new ones. Run: bash scripts/check.sh for the full list." >&2
+    [ "$n_old" -gt 0 ] && echo "    $n_old other advisories were already in HEAD and are not shown.$fixed_txt" >&2
+    echo "    Upgrade or remove the new packages and run git add again." >&2
+    blocked=1
+  elif [ "$n_rem" -gt 0 ]; then
+    echo "[WARNING]  Dependencies: $n_rem known vulnerabilities remain ($(sev_summary < "$WORK/s.cmp")). All were already in HEAD, so the commit is NOT blocked.$fixed_txt" >&2
+    warned=1
+  elif [ "$n_fixed" -gt 0 ]; then
+    echo "[OK]       Dependencies: this commit fixes $n_fixed known vulnerabilities; none remain in the files compared with HEAD."
+  fi
+  warn_group "$WORK/s.first" "There is no earlier version of the file in HEAD to compare with."
+  warn_group "$WORK/s.nocmp" "The comparison with HEAD was not possible (the audit of HEAD failed or HEAD could not be read)."
+  if [ -n "$(printf '%s' "$problems" | tr -d '[:space:]')" ]; then
+    echo "[WARNING]  Dependencies could not be fully audited (not a finding, the commit is NOT blocked)" >&2
+    printf '%s\n' "$problems" | sed '/^$/d' | cut -c1-300 | sed 's/^/    /' >&2
+    warned=1
+  elif [ "$n_new" -eq 0 ] && [ "$n_rem" -eq 0 ] && [ "$n_fixed" -eq 0 ] && [ ! -s "$WORK/s.first" ] && [ ! -s "$WORK/s.nocmp" ]; then
+    echo "[OK]       Dependencies (pip-audit, npm audit): no known vulnerabilities"
+  fi
+}
+
 run_secrets;  report "Secrets (gitleaks)" block
 run_static;   report "Static analysis (bandit, Semgrep)" block
 if [ "$manifest_staged" -eq 1 ]; then
-  run_deps all; report "Dependencies (pip-audit, npm audit)" warn
+  check_dependencies || blocked=1
 else
   echo "[SKIP]     Dependencies: no requirements.txt, package.json or package-lock.json is staged."
 fi

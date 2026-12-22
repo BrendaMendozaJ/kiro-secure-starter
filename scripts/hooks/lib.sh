@@ -15,6 +15,10 @@ STATUS="error"
 DETAIL=""
 IGNORED_SECRET_FILES=0   # run_secrets: findings skipped because git ignores the file
 NOT_AUDITED=0   # run_deps: number of files with unpinned/skipped/failed audits
+# Filled by run_deps for scripts/hooks/pre-commit.sh, which compares two audits:
+DEP_ADVISORIES=""   # one line per advisory: kind<TAB>file<TAB>package<TAB>id<TAB>severity<TAB>text
+DEP_AUDITED=""      # files whose audit ran without a tool error, one per line
+DEP_PROBLEMS=""     # only the "not audited" and tool error text, without the findings
 
 # The kit's own demo-app is vulnerable on purpose, so the kit repo skips it.
 # A student's project has no .kiro/specs/kiro-secure-starter, so nothing is skipped there.
@@ -146,6 +150,15 @@ except Exception:
     sys.exit(2)
 results = data.get("results", [])
 errors = data.get("errors", [])
+LEVEL = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
+def key(r):
+    return (LEVEL.get(r.get("issue_severity"), 1), LEVEL.get(r.get("issue_confidence"), 1),
+            str(r.get("filename")), r.get("line_number") or 0, str(r.get("test_id")))
+results = sorted(results, key=key)
+if results:
+    n = {k: sum(1 for r in results if r.get("issue_severity") == k) for k in LEVEL}
+    print("Total: %d issue(s) (%d HIGH, %d MEDIUM, %d LOW). Listed by severity, HIGH first." % (
+        len(results), n["HIGH"], n["MEDIUM"], n["LOW"]))
 for r in results:
     print("- %s (%s severity) %s:%s %s" % (
         r.get("test_id"), r.get("issue_severity"),
@@ -202,9 +215,22 @@ try:
     errors = data["errors"]
 except Exception:
     sys.exit(2)
+LEVEL = {"ERROR": 0, "WARNING": 1, "INFO": 2}
+def sev(r):
+    return str(r["extra"].get("severity", "WARNING")).upper()
+results = sorted(results, key=lambda r: (LEVEL.get(sev(r), 1), r["check_id"], r["path"], r["start"]["line"]))
+if results:
+    by_rule = {}
+    for r in results:
+        rid = r["check_id"].split(".")[-1]
+        by_rule[rid] = by_rule.get(rid, 0) + 1
+    print("Total: %d finding(s): %s. Listed by severity, then rule." % (
+        len(results), ", ".join("%d %s" % (c, k) for k, c in sorted(by_rule.items(), key=lambda kv: (-kv[1], kv[0])))))
 for r in results:
-    print("- %s %s:%s (%s)" % (r["check_id"].split(".")[-1], r["path"], r["start"]["line"],
-                              r["extra"].get("metadata", {}).get("cwe", "no CWE")))
+    cwe = r["extra"].get("metadata", {}).get("cwe", "no CWE")
+    if isinstance(cwe, list):
+        cwe = ", ".join(str(c) for c in cwe)
+    print("- %s %s:%s (%s, %s)" % (r["check_id"].split(".")[-1], r["path"], r["start"]["line"], sev(r), cwe))
 for e in errors:
     print("- could not analyze %s: %s" % (e.get("path", "?"), " ".join(str(e.get("message", "")).split())[:200]))
 if results:
@@ -267,11 +293,14 @@ run_pip_deps() {
   if ! command -v pip-audit >/dev/null 2>&1; then
     DETAIL="pip-audit is not installed, so requirements.txt was NOT audited. Follow the README section 'Install bandit and pip-audit'. This is a tool error, not a finding."
     NOT_AUDITED=1
+    DEP_PROBLEMS="$DEP_PROBLEMS
+$DETAIL"
     return
   fi
 
   declare -A new=()
-  local n_find=0 n_err=0 n_skip=0 out="" errs="" skips=""
+  local n_find=0 n_err=0 n_skip=0 out="" errs="" skips="" adv
+  local tab=$'\t'
   local tmp hash rc res prc errtxt
   tmp="$(mktemp -d)" || { DETAIL="Could not create a temporary directory."; return; }
 
@@ -296,24 +325,39 @@ try:
 except Exception:
     sys.exit(2)
 vulns = skipped = 0
-for d in deps:
+lines = []
+pkgs = set()
+for d in sorted(deps, key=lambda x: str(x.get("name"))):
     if "skip_reason" in d:
         skipped += 1
         print("SKIP- %s: NOT AUDITED (%s)" % (d.get("name"), d["skip_reason"]))
         continue
-    seen = {}
+    seen = {}   # one line per vulnerability ID: repeated IDs are removed
     for v in d.get("vulns", []):
         seen.setdefault(v["id"], v.get("fix_versions") or [])
     for vid, fixes in sorted(seen.items()):
         vulns += 1
-        print("VULN- %s==%s: %s (fixed in: %s)" % (
-            d["name"], d["version"], vid, ", ".join(fixes) or "no fix listed"))
+        pkgs.add(d["name"])
+        text = "%s==%s: %s (fixed in: %s)" % (d["name"], d["version"], vid, ", ".join(fixes) or "no fix listed")
+        lines.append("VULN- " + text)
+        # machine-readable record for pre-commit.sh (pip-audit gives no severity)
+        print("ADV\tpip\t%s\t%s\t%s\tunknown\t%s" % (" ".join(str(sys.argv[2]).split()), d["name"], " ".join(str(vid).split()), " ".join(text.split())))
 if vulns:
-    print("VULN  %d unique vulnerability ID(s) in %s" % (vulns, sys.argv[2]))
+    # pip-audit gives no severity, so the list is ordered by package name.
+    print("VULN  %s: %d unique vulnerability ID(s) in %d package(s)" % (sys.argv[2], vulns, len(pkgs)))
+    print("\n".join(lines))
 sys.exit((1 if vulns else 0) | (4 if skipped else 0))
 PY
 )"
     prc=$?
+    adv="$(printf '%s\n' "$res" | grep "^ADV$tab")"
+    res="$(printf '%s\n' "$res" | grep -v "^ADV$tab")"
+    if [ "$prc" -ne 2 ]; then
+      DEP_AUDITED="$DEP_AUDITED
+$f"
+      [ -n "$adv" ] && DEP_ADVISORIES="$DEP_ADVISORIES
+$(printf '%s\n' "$adv" | sed 's/^ADV\t//')"
+    fi
     if [ "$prc" -eq 2 ]; then
       n_err=$((n_err + 1))
       if printf '%s' "$errtxt" | grep -q "not pinned"; then
@@ -337,7 +381,7 @@ $(printf '%s\n' "$res" | grep '^SKIP-' | sed 's/^SKIP-/-/')"
     if [ $((prc & 1)) -ne 0 ]; then
       n_find=$((n_find + 1))
       out="$out
-$(printf '%s\n' "$res" | grep '^VULN' | sed 's/^VULN- /- /; s/^VULN  /  /')"
+$(printf '%s\n' "$res" | grep '^VULN' | sed 's/^VULN- /- /; s/^VULN  //')"
     fi
   done
   rm -rf "$tmp"
@@ -358,6 +402,9 @@ Upgrade each package to a fixed version."
 Some dependencies were NOT AUDITED (this is not a clean result):$skips"
   [ "$n_err" -gt 0 ] && DETAIL="$DETAIL
 $errs"
+  [ "$n_skip" -gt 0 ] && DEP_PROBLEMS="$DEP_PROBLEMS
+Some pip dependencies were NOT AUDITED (this is not a clean result):$skips"
+  DEP_PROBLEMS="$DEP_PROBLEMS$errs"
   DETAIL="${DETAIL#"${DETAIL%%[![:space:]]*}"}"
   if [ "$n_err" -gt 0 ] || [ "$n_skip" -gt 0 ]; then
     STATUS="error"
@@ -432,7 +479,8 @@ run_npm_deps() {
 - $f: NOT AUDITED (no package-lock.json). Only package-lock.json is audited; yarn.lock and pnpm-lock.yaml are not. This is not a clean result."
     fi
   done
-  local n_find=0 n_err=0 out="" errs="" tmp rc res prc errtxt ad
+  local n_find=0 n_err=0 out="" errs="" tmp rc res prc errtxt ad adv
+  local tab=$'\t'
   tmp="$(mktemp -d)" || { STATUS="error"; DETAIL="Could not create a temporary directory."; return; }
   for f in "${locks[@]}"; do
     hash="$(sha256sum "$f" | cut -d' ' -f1)"
@@ -460,7 +508,7 @@ $f: NOT AUDITED. Could not create a temporary directory."; continue; }
         timeout 100 npm audit --package-lock-only --json ) >"$tmp/out" 2>"$tmp/err" </dev/null
     rc=$?
     errtxt="$(cat "$tmp/err" 2>/dev/null)"
-    res="$(python3 - "$tmp/out" <<'PY'
+    res="$(python3 - "$tmp/out" "$ad/package-lock.json" "$f" <<'PY'
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
@@ -476,19 +524,86 @@ try:
     total = d["metadata"]["vulnerabilities"]["total"]
 except Exception:
     sys.exit(2)
-for name, v in sorted(d.get("vulnerabilities", {}).items()):
-    via = [x for x in v.get("via", []) if isinstance(x, dict)]
-    titles = "; ".join("%s %s" % (x.get("title"), x.get("url")) for x in via[:2]) or "indirect (through a dependency)"
-    fix = v.get("fixAvailable")
+import re
+ORDER = ["critical", "high", "moderate", "low", "info"]
+def rank(s):
+    return ORDER.index(s) if s in ORDER else 2
+meta = d["metadata"]["vulnerabilities"]
+counts = ", ".join("%d %s" % (meta[s], s) for s in ORDER if meta.get(s))
+print("Total: %d vulnerable package(s)%s. Listed by severity, critical first; a package that is vulnerable only through a dependency is counted in one line." % (total, " (" + counts + ")" if counts else ""))
+# Installed versions from the lockfile, to spot a suggested fix that is OLDER than what is installed.
+inst = {}
+try:
+    lock = json.load(open(sys.argv[2]))
+    for k, p in lock.get("packages", {}).items():
+        if "node_modules/" in k and isinstance(p, dict) and p.get("version"):
+            inst.setdefault(k.rsplit("node_modules/", 1)[1], []).append(str(p["version"]))
+except Exception:
+    pass
+def vt(s):
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", str(s))
+    return tuple(int(x) for x in m.groups()) if m else None
+def installed_newest(name):
+    vs = [vt(x) for x in inst.get(name, [])]
+    vs = [x for x in vs if x]
+    return max(vs) if vs else None
+def fixtext(fix):
     if isinstance(fix, dict):
-        fixtxt = "fix: %s@%s%s" % (fix.get("name"), fix.get("version"), " (major change)" if fix.get("isSemVerMajor") else "")
-    else:
-        fixtxt = "fix: available" if fix else "fix: none known"
-    print("- %s (%s): %s [%s]" % (name, v.get("severity"), titles, fixtxt))
+        f, cur = vt(fix.get("version")), installed_newest(fix.get("name"))
+        if f and cur and f < cur:
+            return "fix: review manually (npm suggests %s@%s, which is older than the installed %s)" % (
+                fix.get("name"), fix.get("version"), ".".join(str(x) for x in cur))
+        return "fix: %s@%s%s" % (fix.get("name"), fix.get("version"), " (major change)" if fix.get("isSemVerMajor") else "")
+    return "fix: available" if fix else "fix: none known"
+seen = set()          # advisories already listed under a more severe or earlier package
+direct, indirect = [], []
+for name, v in sorted(d.get("vulnerabilities", {}).items(), key=lambda kv: (rank(kv[1].get("severity")), kv[0])):
+    advs, local = [], set()
+    for x in v.get("via", []):
+        if not isinstance(x, dict):
+            continue
+        key = str(x.get("url") or x.get("source") or x.get("title"))
+        if key in seen or key in local:
+            continue
+        local.add(key)
+        advs.append("%s %s" % (x.get("title"), x.get("url")))
+    seen |= local
+    if not advs:
+        indirect.append((rank(v.get("severity")), name))   # no advisory of its own, or only repeated ones
+        continue
+    titles = "; ".join(advs[:2]) + (" (+%d more advisories)" % (len(advs) - 2) if len(advs) > 2 else "")
+    direct.append((rank(v.get("severity")), 0, name, "- %s (%s): %s [%s]" % (name, v.get("severity"), titles, fixtext(v.get("fixAvailable")))))
+entries = list(direct)
+if indirect:
+    indirect.sort()
+    best = ORDER[indirect[0][0]] if indirect[0][0] < len(ORDER) else "moderate"
+    by = ", ".join("%d %s" % (sum(1 for r, _ in indirect if r == i), ORDER[i]) for i in range(len(ORDER)) if any(r == i for r, _ in indirect))
+    names = ", ".join(n for _, n in indirect[:10]) + (" (+%d more)" % (len(indirect) - 10) if len(indirect) > 10 else "")
+    entries.append((indirect[0][0], 1, "", "- (%s) %d package(s) are indirect (through a dependency) or repeat an advisory listed above [%s]: %s. Fix the packages listed above first." % (best, len(indirect), by, names)))
+for e in sorted(entries, key=lambda e: (e[0], e[1], e[2])):
+    print(e[3])
+# Machine-readable records for pre-commit.sh: one per advisory a package has of its own.
+def clean(s):
+    return " ".join(str(s).split())
+for name, v in sorted(d.get("vulnerabilities", {}).items()):
+    for x in v.get("via", []):
+        if isinstance(x, dict):
+            print("ADV\tnpm\t%s\t%s\t%s\t%s\t%s" % (
+                clean(sys.argv[3]), clean(name), clean(x.get("url") or x.get("source") or x.get("title")),
+                clean(x.get("severity") or v.get("severity") or "unknown").lower(),
+                clean("%s %s" % (x.get("title"), x.get("url")))))
 sys.exit(1 if total else 0)
 PY
 )"
     prc=$?
+    adv="$(printf '%s\n' "$res" | grep "^ADV$tab")"
+    res="$(printf '%s\n' "$res" | grep -v "^ADV$tab")"
+    if [ "$prc" -ne 2 ]; then
+      DEP_AUDITED="$DEP_AUDITED
+$f"
+      [ -n "$adv" ] && DEP_ADVISORIES="$DEP_ADVISORIES
+$(printf '%s\n' "$adv" | sed 's/^ADV\t//')"
+    fi
     if [ "$prc" -eq 2 ]; then
       n_err=$((n_err + 1))
       errs="$errs
@@ -521,6 +636,9 @@ Ask the user before changing dependencies. Never run npm install or npm audit fi
 Some npm projects were NOT AUDITED (this is not a clean result):$unaudited"
   [ "$n_err" -gt 0 ] && DETAIL="$DETAIL
 $errs"
+  [ "$n_unaudited" -gt 0 ] && DEP_PROBLEMS="$DEP_PROBLEMS
+Some npm projects were NOT AUDITED (this is not a clean result):$unaudited"
+  DEP_PROBLEMS="$DEP_PROBLEMS$errs"
   DETAIL="${DETAIL#"${DETAIL%%[![:space:]]*}"}"
   NOT_AUDITED=$((n_err + n_unaudited))
   if [ "$n_find" -gt 0 ]; then STATUS="findings"
@@ -531,6 +649,7 @@ $errs"
 # Runs the pip-audit and npm audit checks and merges the results.
 run_deps() {
   local mode="${1:-changed}" s1 d1 n1
+  DEP_ADVISORIES=""; DEP_AUDITED=""; DEP_PROBLEMS=""
   NOT_AUDITED=0; run_pip_deps "$mode"; s1="$STATUS"; d1="$DETAIL"; n1="$NOT_AUDITED"
   NOT_AUDITED=0; run_npm_deps "$mode"
   NOT_AUDITED=$((NOT_AUDITED + n1))
@@ -542,10 +661,52 @@ run_deps() {
 }
 # ------------------------------------------------------------ hook output
 # PostToolUse output that reaches the agent: exit 0 and print JSON with decision "block".
+#
+# The reason is limited to 2500 characters. Instead of cutting in the middle of a line, it keeps
+# every line that does not start with "- " (headers, totals, advice) and fills the rest with
+# finding lines ("- ..."), most severe first. The severity is the first "(critical", "(high",
+# "(moderate", "(medium", "(low", "(info", "(error" or "(warning" in the line; a line without
+# one counts as medium. The kept lines stay in their original order, and a last line says how
+# many findings were left out and to run scripts/check.sh, which prints the full list.
 emit_block() { # $1 = short message for the user, $2 = reason for the agent
   python3 -c '
-import json, sys
-print(json.dumps({"decision": "block", "reason": sys.argv[2][:2500], "systemMessage": sys.argv[1]}))
+import json, re, sys
+LIMIT = 2500
+SEV = {"critical": 0, "high": 1, "error": 1, "moderate": 2, "medium": 2, "warning": 2, "low": 3, "info": 4}
+def rank(line):
+    m = re.search(r"\((critical|high|moderate|medium|low|info|error|warning)\b", line, re.I)
+    return SEV[m.group(1).lower()] if m else 2
+def is_item(line):
+    return line.startswith("- ")
+def fit(text):
+    if len(text) <= LIMIT:
+        return text
+    lines = text.split("\n")
+    items = [i for i, l in enumerate(lines) if is_item(l)]
+    fixed = sum(len(l) + 1 for l in lines if not is_item(l))
+    budget = LIMIT - 260 - fixed
+    keep, used = set(), 0
+    for i in sorted(items, key=lambda i: (rank(lines[i]), i)):
+        if used + len(lines[i]) + 1 > budget:
+            break
+        keep.add(i)
+        used += len(lines[i]) + 1
+    out = [(i, l) for i, l in enumerate(lines) if i in keep or not is_item(l)]
+    omitted = len(items) - len(keep)
+    other = 0
+    def note():
+        n = "... %d more finding(s) omitted (the most severe are shown first)" % omitted
+        if other:
+            n += " and %d other line(s) cut" % other
+        return n + ". Run: bash scripts/check.sh for the full list."
+    while out and len("\n".join(l for _, l in out)) + len(note()) + 1 > LIMIT:
+        i, l = out.pop()
+        if is_item(l):
+            omitted += 1
+        else:
+            other += 1
+    return "\n".join(l for _, l in out) + "\n" + note()
+print(json.dumps({"decision": "block", "reason": fit(sys.argv[2]), "systemMessage": sys.argv[1]}))
 ' "$1" "$2"
 }
 

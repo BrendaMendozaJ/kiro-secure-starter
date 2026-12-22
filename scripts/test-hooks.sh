@@ -4,7 +4,8 @@
 # this repo is not touched. Needs bandit, Semgrep, gitleaks, python3, npm and internet
 # (npm audit must find lodash 4.17.15). The no-network cases use "unshare -rn".
 #
-# Usage: bash scripts/test-hooks.sh [A|B]   (A = part A only, B = pre-commit only, default: both)
+# Usage: bash scripts/test-hooks.sh [A|B|C]   (A = npm audit isolation and noise, B = pre-commit hook,
+#        C = long findings lists, D = pre-commit dependency comparison with HEAD only, default: all)
 # Set KSS_TEST_LIB=/path/to/lib.sh to run part A against another copy of lib.sh.
 # Exit codes: 0 all passed, 1 a test failed, 2 a tool is missing.
 set -u
@@ -80,8 +81,8 @@ if [ "$SEL" = all ] || [ "$SEL" = A ]; then
 fi
 
 # ============================================================== PART B
-if [ "$SEL" = all ] || [ "$SEL" = B ]; then
-  echo "== B. git pre-commit hook"
+if [ "$SEL" = all ] || [ "$SEL" = B ] || [ "$SEL" = D ]; then
+  echo "== B. git pre-commit hook (D = its dependency comparison)"
   TOK="ghp_$(python3 -c 'import secrets,string;a=string.ascii_letters+string.digits;print("".join(secrets.choice(a) for _ in range(36)))')"
   NONET=0; unshare -rn true 2>/dev/null && NONET=1
   mkrepo() { # $1 = name, $2 = "noinstall" to skip the installer. Sets R. Installs the COPIED kit files.
@@ -100,6 +101,7 @@ if [ "$SEL" = all ] || [ "$SEL" = B ]; then
   }
   w() { printf '%s' "$2" > "$R/$1"; }   # w FILE CONTENT
 
+  if [ "$SEL" != D ]; then
   echo " -- first commit (no HEAD), clean Python + JS, then a second clean commit"
   mkrepo first; w app.py $'print("hello")\n'; w app.js $'const { execFile } = require("child_process");\nexecFile("ls", ["-l"], () => {});\n'
   git -C "$R" add app.py app.js; commit; show 6
@@ -147,7 +149,7 @@ if [ "$SEL" = all ] || [ "$SEL" = B ]; then
 
   echo " -- dependencies"
   mkrepo dep1; base; lodash_project "$R"; git -C "$R" add package.json package-lock.json; commit; show 8
-  [ "$RC" -eq 1 ] && has "lodash" && has "BLOCKED]  Dependencies"; t "staged lockfile with lodash 4.17.15: blocked" $?
+  [ "$RC" -eq 0 ] && has "WARNING]  Dependencies" && has "no earlier version"; t "new lockfile with lodash 4.17.15 (no file in HEAD): warns, not blocked (see part D)" $?
   if [ "$NONET" -eq 1 ]; then
     mkrepo dep2; base; lodash_project "$R"; git -C "$R" add package.json package-lock.json
     OUT="$(cd "$R" && unshare -rn git commit -q -m x 2>&1)"; RC=$?; show 8
@@ -178,6 +180,165 @@ if [ "$SEL" = all ] || [ "$SEL" = B ]; then
   [ "$RC" -eq 1 ] && has "B307"; t "the hook in core.hooksPath blocks" $?
   mkrepo nv; base; w app.py $'x = eval(input())\n'; git -C "$R" add app.py; commit --no-verify
   [ "$RC" -eq 0 ]; t "--no-verify skips the hook (documented)" $?
+  fi   # SEL != D
+
+  # ---------------------------------------------------------- PART D
+  echo " -- D. dependencies: block only advisories that HEAD does not have (needs internet)"
+  mklock() { # $1 = dir, rest = name@version: package.json and package-lock.json with those packages
+    python3 -c '
+import json, sys
+d = sys.argv[1]
+deps = {}
+pk = {"": {"name": "p", "version": "1.0.0", "dependencies": deps}}
+for a in sys.argv[2:]:
+    n, v = a.rsplit("@", 1)
+    deps[n] = v
+    pk["node_modules/" + n] = {"version": v, "resolved": "https://registry.npmjs.org/%s/-/%s-%s.tgz" % (n, n, v)}
+json.dump({"name": "p", "version": "1.0.0", "lockfileVersion": 3, "requires": True, "packages": pk}, open(d + "/package-lock.json", "w"))
+json.dump({"name": "p", "version": "1.0.0", "private": True, "dependencies": deps}, open(d + "/package.json", "w"))' "$@"
+  }
+  headcommit() { git -C "$R" add -A; git -C "$R" commit -q --no-verify -m head; }
+
+  mkrepo d1; base; mklock "$R" lodash@4.17.15 minimist@0.0.8; headcommit
+  printf '\n' >> "$R/package.json"; git -C "$R" add package.json; commit; show 8
+  [ "$RC" -eq 0 ] && has "WARNING]  Dependencies" && has "All were already in HEAD" && ! has "BLOCKED"; t "unchanged vulnerabilities: warns with a summary, commit passes" $?
+  has "critical" && has "high"; t "the summary is by severity" $?
+
+  mkrepo d2; base; mklock "$R" lodash@4.17.15 minimist@0.0.8; headcommit
+  mklock "$R" lodash@4.17.15; git -C "$R" add package.json package-lock.json; commit; show 8
+  [ "$RC" -eq 0 ] && has "This commit fixes" && ! has "BLOCKED"; t "fewer vulnerabilities: passes and says how many were fixed" $?
+  mkrepo d2b; base; mklock "$R" lodash@4.17.15; headcommit
+  mklock "$R" lodash@4.17.21; git -C "$R" add package.json package-lock.json; commit; show 6
+  [ "$RC" -eq 0 ] && has "fixes" && ! has "BLOCKED"; t "all fixed (lodash 4.17.21): passes" $?
+
+  mkrepo d3; base; mklock "$R" lodash@4.17.15; headcommit
+  mklock "$R" lodash@4.17.15 minimist@0.0.8; git -C "$R" add package.json package-lock.json; commit; show 10
+  [ "$RC" -eq 1 ] && has "BLOCKED]  Dependencies" && has "minimist" && [ "$(heads)" = 2 ]; t "one new vulnerable package: blocked" $?
+  ! printf '%s' "$OUT" | grep -q '^ *- lodash'; t "only the new advisories are listed (lodash is not)" $?
+  has "already in HEAD and are not shown"; t "says how many old ones are not shown" $?
+
+  mkrepo d4; mklock "$R" lodash@4.17.15 minimist@0.0.8; git -C "$R" add package.json package-lock.json; commit; show 10
+  [ "$RC" -eq 0 ] && has "no earlier version" && has "Critical ones" && has "minimist" && [ "$(heads)" = 1 ]; t "first commit: warns, lists the critical ones, not blocked" $?
+
+  if [ "$NONET" -eq 1 ]; then
+    mkrepo d5; base; mklock "$R" lodash@4.17.15; headcommit
+    mklock "$R" lodash@4.17.15 minimist@0.0.8; git -C "$R" add package.json package-lock.json
+    OUT="$(cd "$R" && unshare -rn git commit -q -m x 2>&1)"; RC=$?; show 8
+    [ "$RC" -eq 0 ] && has "WARNING]  Dependencies could not be fully audited" && ! has "BLOCKED"; t "no network: warns, not blocked" $?
+  else
+    echo "  [SKIP] unshare -rn not available"; skipped=$((skipped + 1))
+  fi
+
+  # HEAD audit fails, staged audit works: a stand-in npm answers only for locks that contain "zz-marker".
+  mkdir -p "$W/fakebin2"
+  printf '#!/bin/sh\nif grep -q zz-marker package-lock.json; then cat "$KSS_FAKE_AUDIT"; else echo "{\\"error\\":{\\"code\\":\\"ENOTFOUND\\",\\"summary\\":\\"offline\\"}}"; exit 1; fi\n' > "$W/fakebin2/npm"; chmod 755 "$W/fakebin2/npm"
+  python3 -c '
+import json
+v = {"zz-marker": {"name": "zz-marker", "severity": "high", "isDirect": True, "via": [{"source": 1, "name": "zz-marker", "title": "Test advisory", "url": "https://example.invalid/adv/1", "severity": "high"}], "fixAvailable": True}}
+print(json.dumps({"auditReportVersion": 2, "vulnerabilities": v, "metadata": {"vulnerabilities": {"critical": 0, "high": 1, "moderate": 0, "low": 0, "info": 0, "total": 1}}}))' > "$W/fake-audit.json"
+  mkrepo d6; base; mklock "$R" lodash@4.17.15; headcommit
+  mklock "$R" lodash@4.17.15 zz-marker@1.0.0; git -C "$R" add package.json package-lock.json
+  OUT="$(cd "$R" && PATH="$W/fakebin2:$PATH" KSS_FAKE_AUDIT="$W/fake-audit.json" git commit -q -m x 2>&1)"; RC=$?; show 8
+  [ "$RC" -eq 0 ] && has "comparison with HEAD was not possible" && has "1 known vulnerabilities" && ! has "BLOCKED"; t "HEAD audit fails, staged works: warns that the comparison was not possible" $?
+
+  # pip
+  mkrepo p1; base; printf 'flask==3.0.0\n' > "$R/requirements.txt"; headcommit
+  printf 'flask==3.0.0\nurllib3==1.24.1\n' > "$R/requirements.txt"; git -C "$R" add requirements.txt; commit; show 10
+  [ "$RC" -eq 1 ] && has "BLOCKED]  Dependencies" && has "urllib3" && ! printf '%s' "$OUT" | grep -q '^ *- flask'; t "pip: one new vulnerable package blocked, only the new ones shown" $?
+  mkrepo p2; base; printf 'flask==3.0.0\n' > "$R/requirements.txt"; headcommit
+  printf '# pinned\nflask==3.0.0\n' > "$R/requirements.txt"; git -C "$R" add requirements.txt; commit; show 6
+  [ "$RC" -eq 0 ] && has "All were already in HEAD"; t "pip: unchanged vulnerabilities pass with a warning" $?
+
+  # secrets and static analysis still block
+  mkrepo s1; base; mklock "$R" lodash@4.17.15; headcommit
+  printf '\n' >> "$R/package.json"; w config.txt "token = \"$TOK\""$'\n'; git -C "$R" add package.json config.txt; commit; show 8
+  [ "$RC" -eq 1 ] && has "BLOCKED]  Secrets" && has "WARNING]  Dependencies"; t "a secret still blocks while old dependency vulnerabilities only warn" $?
+fi
+
+# ============================================================== PART C
+if [ "$SEL" = all ] || [ "$SEL" = C ]; then
+  echo "== C. Long findings lists: the agent must see the most severe ones"
+  reason() { python3 -c 'import json,sys;print(json.load(sys.stdin)["reason"])'; }
+  sorted_sev() { # $1 = file: npm finding lines must go critical, high, moderate, low, info
+    python3 -c '
+import re, sys
+R = {"critical": 0, "high": 1, "moderate": 2, "low": 3, "info": 4}
+s = [R[m.group(1)] for l in open(sys.argv[1]) for m in [re.match(r"- \S+ \((critical|high|moderate|low|info)\)", l)] if m]
+sys.exit(0 if s and s == sorted(s) else 1)' "$1"
+  }
+  newproj() { # $1 = name: a copy of the kit hooks, rules and check.sh. Sets P.
+    P="$W/c-$1"; mkdir -p "$P/scripts"
+    cp -r "$KIT/scripts/hooks" "$KIT/scripts/rules" "$KIT/scripts/check.sh" "$P/scripts/"
+  }
+
+  echo " -- npm audit: 48 vulnerable packages, the critical ones sort last alphabetically"
+  newproj npm
+  printf '{"name":"big","version":"1.0.0","private":true}\n' > "$P/package.json"
+  printf '{"name":"big","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"big","version":"1.0.0"},"node_modules/zz-next":{"version":"14.2.0"}}}\n' > "$P/package-lock.json"
+  python3 -c '
+import json
+v = {}
+def adv(i):
+    return {"source": i, "name": "p", "title": "Advisory %d" % i, "url": "https://example.invalid/adv/%d" % i, "severity": "high"}
+for i in range(1, 38):
+    n = "aa-pkg-%02d" % i
+    v[n] = {"name": n, "severity": "high" if i % 2 else "moderate", "isDirect": True, "via": [adv(i)], "fixAvailable": True}
+v["aa-pkg-02"]["via"] = [adv(1)]   # the same advisory as aa-pkg-01: listed once
+for n in ("zz-cross-spawn", "zz-fast-xml-parser"):
+    v[n] = {"name": n, "severity": "critical", "isDirect": True, "via": [adv(100 + len(n))], "fixAvailable": {"name": n, "version": "7.0.0", "isSemVerMajor": False}}
+v["zz-next"] = {"name": "zz-next", "severity": "critical", "isDirect": True, "via": [adv(300)], "fixAvailable": {"name": "zz-next", "version": "9.3.3", "isSemVerMajor": True}}
+for i in range(8):
+    n = "ii-dep-%d" % i
+    v[n] = {"name": n, "severity": "high", "isDirect": False, "via": ["zz-next"], "fixAvailable": True}
+c = {s: sum(1 for x in v.values() if x["severity"] == s) for s in ("critical", "high", "moderate")}
+c.update({"info": 0, "low": 0, "total": len(v)})
+print(json.dumps({"auditReportVersion": 2, "vulnerabilities": v, "metadata": {"vulnerabilities": c}}))' > "$W/audit.json"
+  mkdir -p "$W/fakebin"; printf '#!/bin/sh\ncat "$KSS_FAKE_AUDIT"\n' > "$W/fakebin/npm"; chmod 755 "$W/fakebin/npm"
+  (cd "$P" && PATH="$W/fakebin:$PATH" KSS_FAKE_AUDIT="$W/audit.json" KSS_STATE_DIR="$W/stC" bash scripts/hooks/dependencies.sh </dev/null) | reason > "$W/hook.txt"
+  (cd "$P" && PATH="$W/fakebin:$PATH" KSS_FAKE_AUDIT="$W/audit.json" KSS_STATE_DIR="$W/stC2" bash scripts/check.sh "$P" 2>&1) > "$W/check.txt"
+  OUT="$(cat "$W/hook.txt")"; show 9; echo "      | ... ($(wc -m < "$W/hook.txt") characters in total)"
+  [ "$(wc -m < "$W/hook.txt")" -le 2500 ]; t "hook text is at most 2500 characters" $?
+  grep -c 'zz-next (critical)\|zz-cross-spawn (critical)\|zz-fast-xml-parser (critical)' "$W/hook.txt" | grep -qx 3; t "all 3 critical packages are in the hook text" $?
+  sed -n '/^Total:/{n;p}' "$W/hook.txt" | grep -q '(critical)'; t "totals come first, then a critical package" $?
+  grep -q '^Total: 48 vulnerable package(s) (3 critical, 40 high\|^Total: 48 vulnerable package(s) (3 critical' "$W/hook.txt"; t "totals by severity: 48 packages, 3 critical" $?
+  sorted_sev "$W/hook.txt"; t "hook text is sorted by severity" $?
+  grep -q 'more finding(s) omitted.*bash scripts/check.sh' "$W/hook.txt"; t "ends with the omitted count and the check.sh hint" $?
+  [ "$(tail -n 1 "$W/hook.txt" | cut -c1-3)" = "..." ] && ! tail -n 2 "$W/hook.txt" | head -n 1 | grep -q '\.\.\.$'; t "the text was cut at a full line" $?
+  grep -q 'review manually (npm suggests zz-next@9.3.3, which is older than the installed 14.2.0)' "$W/hook.txt"; t "older suggested fix says: review manually" $?
+  grep -q 'zz-cross-spawn (critical).*fix: zz-cross-spawn@7.0.0' "$W/hook.txt"; t "a newer fix is still recommended" $?
+  [ "$(grep -c 'example.invalid/adv/1\b' "$W/check.txt")" -eq 1 ]; t "an advisory shared by two packages is listed once" $?
+  [ "$(grep -c '^ *- [a-z]' "$W/check.txt")" -gt "$(grep -c '^- ' "$W/hook.txt")" ]; t "check.sh lists more than the hook text does" $?
+  grep -c 'aa-pkg-[0-9]* (' "$W/check.txt" | grep -qx 36; t "check.sh lists all 36 aa-pkg packages with their own advisory (+3 critical)" $?
+  grep -q 'indirect (through a dependency)' "$W/check.txt" && grep -c '(.*) 9 package' "$W/check.txt" | grep -qx 1; t "check.sh: 8 indirect + 1 repeated advisory in one line with a count" $?
+  sed 's/^ *//' "$W/check.txt" | sorted_sev /dev/stdin; t "check.sh list is sorted the same way" $?
+  [ "$(grep -n 'zz-' "$W/check.txt" | head -1 | cut -d: -f2- | grep -c critical)" -eq 1 ]; t "check.sh: the first listed package is a critical one" $?
+
+  echo " -- bandit: 45 MEDIUM findings and 2 HIGH ones in files that sort last"
+  newproj py
+  for i in $(seq -w 1 45); do printf 'x = eval(input())\n' > "$P/f$i.py"; done
+  printf 'import hashlib\nhashlib.md5(b"x")\n' > "$P/zz1.py"; printf 'import hashlib\nhashlib.md5(b"y")\n' > "$P/zz2.py"
+  (cd "$P" && bash scripts/hooks/static-analysis.sh </dev/null) | reason > "$W/hook.txt"
+  OUT="$(cat "$W/hook.txt")"; show 6
+  [ "$(wc -m < "$W/hook.txt")" -le 2500 ] && [ "$(grep -c 'B324 (HIGH severity)' "$W/hook.txt")" -eq 2 ]; t "both HIGH findings are in the hook text (at most 2500 characters)" $?
+  grep -q '^Total: 47 issue(s) (2 HIGH, 45 MEDIUM, 0 LOW)' "$W/hook.txt" && grep -q 'more finding(s) omitted' "$W/hook.txt"; t "totals first; omitted count present" $?
+  (cd "$P" && bash scripts/check.sh "$P" 2>&1) > "$W/check.txt"
+  [ "$(grep -c 'B307 (MEDIUM' "$W/check.txt")" -eq 45 ] && [ "$(grep -c 'B324 (HIGH' "$W/check.txt")" -eq 2 ]; t "check.sh lists all 47 findings" $?
+  [ "$(grep -n 'B3' "$W/check.txt" | head -1 | grep -c B324)" -eq 1 ]; t "check.sh: HIGH first" $?
+
+  echo " -- Semgrep: 45 findings"
+  newproj js; cp "$KIT/.semgrepignore" "$P/"
+  for i in $(seq -w 1 45); do mkdir -p "$P/src/modules/feature-number-$i/handlers"; printf 'eval(req.query.x);\n' > "$P/src/modules/feature-number-$i/handlers/f.js"; done
+  (cd "$P" && bash scripts/hooks/static-analysis.sh </dev/null) | reason > "$W/hook.txt"
+  OUT="$(cat "$W/hook.txt")"; show 5
+  [ "$(wc -m < "$W/hook.txt")" -le 2500 ] && grep -q '^Total: 45 finding(s): 45 kss-js-eval' "$W/hook.txt" && grep -q 'more finding(s) omitted' "$W/hook.txt"; t "totals first, at most 2500 characters, omitted count" $?
+  (cd "$P" && bash scripts/check.sh "$P" 2>&1) > "$W/check.txt"
+  [ "$(grep -c 'kss-js-eval src/modules' "$W/check.txt")" -eq 45 ]; t "check.sh lists all 45" $?
+
+  echo " -- pip-audit: totals first (needs internet)"
+  newproj pip; cp "$KIT/demo-app/requirements.txt" "$P/"
+  (cd "$P" && KSS_STATE_DIR="$W/stP" bash scripts/hooks/dependencies.sh </dev/null) | reason > "$W/hook.txt"
+  OUT="$(cat "$W/hook.txt")"; show 5
+  grep -q 'unique vulnerability ID(s) in [0-9]* package(s)' "$W/hook.txt" && [ "$(grep -n 'unique vulnerability' "$W/hook.txt" | cut -d: -f1)" -lt "$(grep -n '^- ' "$W/hook.txt" | head -1 | cut -d: -f1)" ]; t "total line comes before the first vulnerability" $?
 fi
 
 echo
